@@ -1,0 +1,542 @@
+package httpapi
+
+import (
+	"archive/zip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"neworigami/internal/store"
+)
+
+func (s *Server) listProjectRevisions(w http.ResponseWriter, r *http.Request, _ store.User) {
+	project, _, ok := s.projectFromPath(w, r)
+	if !ok {
+		return
+	}
+	revisions := s.store.ProjectRevisions(project.ID)
+	type revisionResponse struct {
+		ID        int64               `json:"id"`
+		Label     string              `json:"label"`
+		CreatedAt time.Time           `json:"created_at"`
+		Project   store.PublicProject `json:"project"`
+	}
+	out := make([]revisionResponse, 0, len(revisions))
+	for _, revision := range revisions {
+		out = append(out, revisionResponse{ID: revision.ID, Label: revision.Label, CreatedAt: revision.CreatedAt, Project: revision.Snapshot.Public()})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revisions": out})
+}
+
+func (s *Server) restoreProjectRevision(w http.ResponseWriter, r *http.Request, user store.User) {
+	project, _, ok := s.projectFromPath(w, r)
+	if !ok {
+		return
+	}
+	revisionID, err := strconv.ParseInt(r.PathValue("revision"), 10, 64)
+	if err != nil || revisionID < 1 {
+		writeError(w, http.StatusBadRequest, "revision is invalid")
+		return
+	}
+	restored, err := s.store.RestoreProjectRevision(project.ID, revisionID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "revision not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	s.audit(user, "restore", "project-revision", strconv.FormatInt(revisionID, 10), map[string]any{"project_id": project.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "revision restored", "project": restored.Public()})
+}
+
+func (s *Server) listAboutRevisions(w http.ResponseWriter, _ *http.Request, _ store.User) {
+	writeJSON(w, http.StatusOK, map[string]any{"revisions": s.store.AboutRevisions()})
+}
+
+func (s *Server) restoreAboutRevision(w http.ResponseWriter, r *http.Request, user store.User) {
+	revisionID, err := strconv.ParseInt(r.PathValue("revision"), 10, 64)
+	if err != nil || revisionID < 1 {
+		writeError(w, http.StatusBadRequest, "revision is invalid")
+		return
+	}
+	restored, err := s.store.RestoreAboutRevision(revisionID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "revision not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	s.audit(user, "restore", "about-revision", strconv.FormatInt(revisionID, 10), nil)
+	writeJSON(w, http.StatusOK, map[string]any{"message": "about revision restored", "about": restored, "public": restored.Public()})
+}
+
+func (s *Server) listMedia(w http.ResponseWriter, _ *http.Request, _ store.User) {
+	writeJSON(w, http.StatusOK, map[string]any{"media": s.store.MediaAssets()})
+}
+
+func (s *Server) uploadMedia(w http.ResponseWriter, r *http.Request, user store.User) {
+	if !s.parseMultipart(w, r, s.config.MaxUploadRequestBytes, 16<<20, "invalid media upload") {
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	files := append([]*multipart.FileHeader(nil), r.MultipartForm.File["images"]...)
+	files = append(files, r.MultipartForm.File["image"]...)
+	if len(files) == 0 {
+		writeError(w, http.StatusUnprocessableEntity, "select at least one image")
+		return
+	}
+	assets := make([]store.PublicMediaAsset, 0, len(files))
+	deduplicated := 0
+	for _, file := range files {
+		path, err := s.saveImage(file, "media")
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		asset, duplicate, err := s.registerProcessedMedia(path, file.Filename, "", "")
+		if err != nil {
+			removeUpload(s.config.DataDir, path)
+			s.internalError(w, err)
+			return
+		}
+		if duplicate {
+			deduplicated++
+		}
+		assets = append(assets, s.publicMediaAsset(asset))
+	}
+	message := "media uploaded"
+	if deduplicated > 0 {
+		message = fmt.Sprintf("media uploaded; %d duplicate file(s) reused", deduplicated)
+	}
+	s.audit(user, "upload", "media", "", map[string]any{"count": len(assets), "deduplicated": deduplicated})
+	writeJSON(w, http.StatusCreated, map[string]any{"message": message, "media": assets, "deduplicated": deduplicated})
+}
+
+func (s *Server) replaceMedia(w http.ResponseWriter, r *http.Request, user store.User) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "media id is invalid")
+		return
+	}
+	asset, err := s.store.MediaAssetByID(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "media not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	if !s.parseMultipart(w, r, s.config.MaxUploadRequestBytes, 16<<20, "invalid replacement upload") {
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	files := append([]*multipart.FileHeader(nil), r.MultipartForm.File["image"]...)
+	files = append(files, r.MultipartForm.File["images"]...)
+	if len(files) != 1 {
+		writeError(w, http.StatusUnprocessableEntity, "select exactly one replacement image")
+		return
+	}
+	temporaryPath, err := s.saveImage(files[0], "media-replacements")
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	defer removeUpload(s.config.DataDir, temporaryPath)
+	if !strings.EqualFold(filepath.Ext(temporaryPath), filepath.Ext(asset.Path)) {
+		writeError(w, http.StatusUnprocessableEntity, "replacement image must use the same file type as the original")
+		return
+	}
+	temporaryAbsolute := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(temporaryPath))
+	currentAbsolute := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(asset.Path))
+	if err := os.MkdirAll(filepath.Dir(currentAbsolute), 0o755); err != nil {
+		s.internalError(w, err)
+		return
+	}
+	if err := os.Rename(temporaryAbsolute, currentAbsolute); err != nil {
+		s.internalError(w, err)
+		return
+	}
+	s.removeDerivatives(asset.Derivatives)
+	processed := s.processSavedImage(asset.Path)
+	updated, err := s.store.ReplaceMediaAssetFile(id, files[0].Filename, processed.Width, processed.Height, processed.SizeBytes, processed.Status, processed.SHA256, processed.ColorProfile, processed.Derivatives)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	s.audit(user, "replace", "media", strconv.FormatInt(id, 10), map[string]any{"sha256": updated.SHA256})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message": "media file replaced",
+		"media":   s.publicMediaAsset(updated),
+	})
+}
+
+func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request, user store.User) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "media id is invalid")
+		return
+	}
+	var path string
+	for _, asset := range s.store.MediaAssets() {
+		if asset.ID == id {
+			path = asset.Path
+			break
+		}
+	}
+	if path == "" {
+		writeError(w, http.StatusNotFound, "media not found")
+		return
+	}
+	asset, err := s.store.DeleteMediaAsset(path)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	removeUpload(s.config.DataDir, asset.Path)
+	s.removeDerivatives(asset.Derivatives)
+	s.audit(user, "delete", "media", strconv.FormatInt(id, 10), map[string]any{"path": asset.Path})
+	writeJSON(w, http.StatusOK, map[string]string{"message": "media deleted"})
+}
+
+func (s *Server) writeAccountArchive(destination io.Writer) error {
+	archive := zip.NewWriter(destination)
+	content := s.store.ContentExport()
+	manifest, err := json.MarshalIndent(content, "", "  ")
+	if err != nil {
+		_ = archive.Close()
+		return err
+	}
+	entry, err := archive.Create("content.json")
+	if err != nil {
+		_ = archive.Close()
+		return err
+	}
+	if _, err := entry.Write(manifest); err != nil {
+		_ = archive.Close()
+		return err
+	}
+
+	seen := map[string]struct{}{}
+	paths := []string{content.OwnerAvatarPath, content.About.ImagePath, content.About.DraftImagePath, "site/favicon.ico"}
+	for _, asset := range s.store.MediaAssets() {
+		paths = append(paths, asset.Path)
+	}
+	for _, project := range s.store.Projects(true) {
+		paths = append(paths, project.AllStoredPaths()...)
+	}
+	for _, rawPath := range paths {
+		clean := filepath.ToSlash(strings.TrimPrefix(rawPath, "/"))
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		absolute := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(clean))
+		file, err := os.Open(absolute)
+		if err != nil {
+			continue
+		}
+		zipEntry, createErr := archive.Create("uploads/" + clean)
+		if createErr == nil {
+			_, createErr = io.Copy(zipEntry, file)
+		}
+		_ = file.Close()
+		if createErr != nil {
+			_ = archive.Close()
+			return createErr
+		}
+	}
+	return archive.Close()
+}
+
+func (s *Server) exportAccountContent(w http.ResponseWriter, r *http.Request, _ store.User) {
+	temporary, err := os.CreateTemp("", "neworigami-site-archive-*.zip")
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	name := temporary.Name()
+	defer os.Remove(name)
+	defer temporary.Close()
+	if err := s.writeAccountArchive(temporary); err != nil {
+		s.config.Logger.Error("site archive export failed", "error", err)
+		s.internalError(w, err)
+		return
+	}
+	if _, err := temporary.Seek(0, io.SeekStart); err != nil {
+		s.internalError(w, err)
+		return
+	}
+	info, err := temporary.Stat()
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="neworigami-site-archive.zip"`)
+	w.Header().Set("Content-Transfer-Encoding", "binary")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	http.ServeContent(w, r, "neworigami-site-archive.zip", info.ModTime(), temporary)
+}
+
+func safeArchivePath(name string) (string, bool) {
+	name = filepath.ToSlash(strings.TrimSpace(name))
+	if !strings.HasPrefix(name, "uploads/") {
+		return "", false
+	}
+	clean := filepath.Clean(strings.TrimPrefix(name, "uploads/"))
+	if clean == "." || clean == "" || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
+		return "", false
+	}
+	return clean, true
+}
+
+func (s *Server) restoreArchiveReader(w http.ResponseWriter, archive *zip.Reader, user store.User) bool {
+	if len(archive.File) > 100000 {
+		writeError(w, http.StatusRequestEntityTooLarge, "restore archive contains too many entries")
+		return false
+	}
+	var expanded uint64
+	for _, item := range archive.File {
+		expanded += item.UncompressedSize64
+		if expanded > uint64(s.config.MaxStorageBytes) {
+			writeError(w, http.StatusRequestEntityTooLarge, "restore archive expands beyond the storage limit")
+			return false
+		}
+		if item.Mode()&os.ModeSymlink != 0 {
+			writeError(w, http.StatusBadRequest, "restore archive may not contain symbolic links")
+			return false
+		}
+	}
+	var content store.ContentExport
+	manifestFound := false
+	for _, item := range archive.File {
+		if item.Name != "content.json" {
+			continue
+		}
+		manifest, err := item.Open()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "could not read content manifest")
+			return false
+		}
+		err = json.NewDecoder(io.LimitReader(manifest, 32<<20)).Decode(&content)
+		_ = manifest.Close()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "content manifest is invalid")
+			return false
+		}
+		manifestFound = true
+		break
+	}
+	if !manifestFound {
+		writeError(w, http.StatusBadRequest, "content manifest is missing")
+		return false
+	}
+	backupDir := filepath.Join(s.config.DataDir, "backups")
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		s.internalError(w, err)
+		return false
+	}
+	backupPath := filepath.Join(backupDir, "pre-restore-"+time.Now().UTC().Format("20060102T150405Z")+".sqlite")
+	if err := s.store.Backup(backupPath); err != nil {
+		s.internalError(w, fmt.Errorf("create pre-restore backup: %w", err))
+		return false
+	}
+	for _, item := range archive.File {
+		relative, ok := safeArchivePath(item.Name)
+		if !ok || item.FileInfo().IsDir() {
+			continue
+		}
+		source, err := item.Open()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "could not read an archived upload")
+			return false
+		}
+		absolute := filepath.Join(s.config.DataDir, "uploads", relative)
+		if err := os.MkdirAll(filepath.Dir(absolute), 0o755); err != nil {
+			_ = source.Close()
+			s.internalError(w, err)
+			return false
+		}
+		target, err := os.OpenFile(absolute, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+		if err != nil {
+			_ = source.Close()
+			s.internalError(w, err)
+			return false
+		}
+		limit := int64(item.UncompressedSize64)
+		written, copyErr := io.Copy(target, io.LimitReader(source, limit+1))
+		closeErr := target.Close()
+		_ = source.Close()
+		if copyErr != nil || closeErr != nil || written != limit {
+			_ = os.Remove(absolute)
+			writeError(w, http.StatusBadRequest, "restore archive contains a truncated or oversized upload")
+			return false
+		}
+	}
+	if err := s.store.RestoreContent(content); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("restore failed: %v", err))
+		return false
+	}
+	if err := s.store.IntegrityCheck(); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("content restored but verification failed: %v", err))
+		return false
+	}
+	repaired, failed := s.repairArchiveAssets()
+	issues, health := s.healthReport()
+	s.audit(user, "restore", "archive", "", map[string]any{"pre_restore_backup": filepath.Base(backupPath), "repaired": repaired, "repair_failed": failed, "health": health})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "content restored, verified, and repaired", "repaired": repaired, "repair_failed": failed, "health": health, "issues": issues})
+	return true
+}
+
+func (s *Server) restoreAccountContent(w http.ResponseWriter, r *http.Request, user store.User) {
+	if !s.restoring.CompareAndSwap(false, true) {
+		writeError(w, http.StatusConflict, "an archive restore is already in progress")
+		return
+	}
+	defer s.restoring.Store(false)
+	if !s.parseMultipart(w, r, s.config.MaxUploadRequestBytes, 16<<20, "invalid restore archive") {
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	files := r.MultipartForm.File["archive"]
+	if len(files) == 0 {
+		writeError(w, http.StatusUnprocessableEntity, "restore archive is required")
+		return
+	}
+	file, err := files[0].Open()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "could not read restore archive")
+		return
+	}
+	defer file.Close()
+	readerAt, ok := file.(io.ReaderAt)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "restore archive cannot be inspected")
+		return
+	}
+	archive, err := zip.NewReader(readerAt, files[0].Size)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "restore archive is not a valid ZIP")
+		return
+	}
+	s.restoreArchiveReader(w, archive, user)
+}
+
+func (s *Server) localBackupPath() string {
+	return filepath.Join(s.config.DataDir, "backups", "local-site-archive.zip")
+}
+
+func (s *Server) localBackupStatus(w http.ResponseWriter, _ *http.Request, _ store.User) {
+	path := s.localBackupPath()
+	info, err := os.Stat(path)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"backup": map[string]any{"exists": false}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backup": map[string]any{"exists": true, "updated_at": info.ModTime().UTC(), "size_bytes": info.Size()}})
+}
+
+func (s *Server) createLocalBackup(w http.ResponseWriter, _ *http.Request, user store.User) {
+	path := s.localBackupPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		s.internalError(w, err)
+		return
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".local-site-archive-*.zip")
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	name := temporary.Name()
+	defer os.Remove(name)
+	if err := s.writeAccountArchive(temporary); err != nil {
+		_ = temporary.Close()
+		s.internalError(w, err)
+		return
+	}
+	if err := temporary.Close(); err != nil {
+		s.internalError(w, err)
+		return
+	}
+	if err := os.Rename(name, path); err != nil {
+		s.internalError(w, err)
+		return
+	}
+	info, _ := os.Stat(path)
+	s.audit(user, "create", "local-backup", "", nil)
+	writeJSON(w, http.StatusOK, map[string]any{"message": "local backup created", "backup": map[string]any{"exists": true, "updated_at": info.ModTime().UTC(), "size_bytes": info.Size()}})
+}
+
+func (s *Server) restoreLocalBackup(w http.ResponseWriter, _ *http.Request, user store.User) {
+	if !s.restoring.CompareAndSwap(false, true) {
+		writeError(w, http.StatusConflict, "an archive restore is already in progress")
+		return
+	}
+	defer s.restoring.Store(false)
+	path := s.localBackupPath()
+	file, err := os.Open(path)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "no local backup is available")
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	archive, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "local backup is invalid")
+		return
+	}
+	s.restoreArchiveReader(w, archive, user)
+}
+
+func (s *Server) updateMedia(w http.ResponseWriter, r *http.Request, _ store.User) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "media id is invalid")
+		return
+	}
+	var input struct {
+		Title   string `json:"title"`
+		AltText string `json:"alt_text"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(input.Title) > 240 || len(input.AltText) > 1000 {
+		writeError(w, http.StatusUnprocessableEntity, "media metadata is too long")
+		return
+	}
+	asset, err := s.store.UpdateMediaAsset(id, input.Title, input.AltText)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "media not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": "media updated", "media": asset})
+}

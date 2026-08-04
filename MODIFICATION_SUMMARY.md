@@ -1,0 +1,54 @@
+# Image organization, recovery, and deployment revision
+
+This revision consolidates collection sequencing and strengthens the single-user deployment workflow.
+
+- PDF page inspection now resolves `PDFINFO_BIN`, Homebrew paths, and standard Linux paths. Docker sets the Poppler executable explicitly.
+- The first-run profile workspace has larger inner and outer spacing so its controls no longer collide with the containing panels.
+- Contact-sheet workstations recover saved collection images from the project API when prop data is not yet available. The sequence list now populates reliably, with additional preview/export spacing.
+- Waveform hover and focus states use a very light translucent gray rather than the global black button hover.
+- The supplied TEOD image is the default multi-resolution favicon. First-run registration accepts an optional, validated `favicon.ico`, which is persisted with uploads and included in site archives.
+- Saved current images begin collapsed. Their cards no longer expose select, drag, or numeric position controls.
+- The old image sort toolbar has been replaced by an `organize` workstation with selectable thumbnails, drag ordering, title/date/reverse sorting, and a live sequence preview.
+- Embedded capture-date and camera/lens controls now use a dedicated, cleaner metadata panel.
+- The account dashboard now includes a server-local backup panel with create/update and restore actions. Local restores run the normal verification and derivative-repair workflow.
+- Site administration links now appear in the requested paired order.
+- Disk, restore, and backup sizes are displayed as KB, MB, or GB where appropriate.
+
+The default public favicon remains available even when the owner does not upload a custom icon during setup.
+
+## Recovery/profile and contact-sheet correction
+
+- Centered the recovery stage within the authenticated header width and kept the recovery-key confirmation on one aligned line.
+- Converted first-run setup panels, controls, previews, and actions to dotted framing.
+- Increased the profile stage's outer and inner padding.
+- Moved custom favicon selection from account registration to the profile stage and added a live preview of the currently active favicon.
+- Added an authenticated favicon update endpoint while retaining the bundled TEOD icon as the default.
+- Prevented contact-sheet sequence rows from overlapping the saved-preset panel.
+- Removed browser-local contact-sheet export history and moved JPEG/PDF actions to a dedicated far-right export footer.
+- Contact-sheet JPEGs are now composed onto the requested Letter/A4/A3 portrait or landscape page canvas, so preview orientation and export orientation match.
+- Added regression coverage for authenticated favicon updates and contact-sheet page orientation.
+
+## Recovery, archive import, and image organization update
+
+- Restored the visible recovery-key confirmation checkbox and enforced dotted first-run borders.
+- Added first-run archive import to the environment-readiness stage using the existing protected restore endpoint.
+- Unified existing, reused, and newly uploaded project images under the same collapsible current-images manager.
+- Removed per-image position and arrow controls from project creation/editing and routed sequencing through the organizer workstation.
+- Added persisted cross-source image sequence metadata so organizer order is preserved across existing, library, and new uploads.
+- Changed account archive delivery to a verified ZIP attachment with an explicit filename, size, binary disposition, and no-sniff/no-store headers.
+- Added regression coverage for new-upload sequencing and ZIP archive delivery.
+
+## Upload/saving garden and first-run polish
+
+- Removed the first-run stage rules above and beneath the account/recovery/profile/environment breadcrumb.
+- Normalized the four deployment-summary cells to match the readiness cards.
+- Added a global upload/save overlay with a randomly growing flower garden and progress indicator.
+- Added a waveform-styled, keyboard-accessible volume control shared by all custom audio players.
+
+## First-run, upload, audio, dashboard, and garden refinement
+
+- Restored complete dotted framing around first-run setup panels while leaving the setup breadcrumb with only a dotted rule beneath it.
+- Added a short reveal delay and minimum display duration to the uploading/saving garden overlay to avoid abrupt flashes.
+- Changed the operation progress indicator and audio volume fill to solid black.
+- Added draft, unlisted, archived, and exhibition quantities to site-administration links.
+- Simplified the garden introduction and aligned the garden description with the seed generator at the top of the page.

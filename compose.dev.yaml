@@ -1,0 +1,9 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        VERSION: dev
+        COMMIT: local
+    image: neworigami:dev
+    pull_policy: never

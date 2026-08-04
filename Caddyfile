@@ -1,0 +1,39 @@
+{$SITE_ADDRESS} {
+    encode zstd gzip
+
+    request_body {
+        max_size {$MAX_UPLOAD_SIZE:500MB}
+    }
+
+    header {
+        -Server
+        X-Content-Type-Options "nosniff"
+        # The application sets DENY globally and SAMEORIGIN only for its
+        # authorization-gated PDF viewer responses.
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+
+    log {
+        output file /data/access.log {
+            mode 0600
+            roll_size 10MiB
+            roll_keep 5
+            roll_keep_for 168h
+        }
+        format filter {
+            request>uri query {
+                replace review REDACTED
+            }
+            request>headers>Referer regexp `([?&]review=)[^&]+` `${1}REDACTED`
+            wrap json
+        }
+    }
+
+    reverse_proxy app:8080 {
+        health_uri /api/healthz
+        health_interval 30s
+        health_timeout 5s
+    }
+}
