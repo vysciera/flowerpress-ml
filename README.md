@@ -1,6 +1,6 @@
-# neworigami
+# flowerpress
 
-`neworigami` is a self-hosted, single-owner archive for photographic projects, writing, exhibitions, media, and a deterministic flower garden. The browser title is `new origami.`; the visible masthead remains `flowerpress`.
+`flowerpress - neworigami` is a self-hosted, single-owner archive for photographic projects, writing, exhibitions, media, and a deterministic flower garden.
 
 The production deployment is intentionally small: one Go application, one Caddy reverse proxy, one SQLite database, and one persistent data volume.
 
