@@ -1,0 +1,49 @@
+ARG NODE_IMAGE=node:24.16.0-alpine3.24
+ARG GO_IMAGE=golang:1.26.5-alpine3.24
+ARG RUNTIME_IMAGE=alpine:3.24.1
+
+FROM ${NODE_IMAGE} AS frontend-build
+WORKDIR /src/frontend
+COPY frontend/package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+COPY frontend/ ./
+RUN npm run check && npm run build
+
+FROM ${GO_IMAGE} AS backend-build
+RUN apk add --no-cache build-base sqlite-dev
+WORKDIR /src/backend
+COPY backend/go.mod ./
+COPY backend/ ./
+RUN rm -rf cmd/server/webdist && mkdir -p cmd/server/webdist
+COPY --from=frontend-build /src/frontend/dist/ ./cmd/server/webdist/
+ARG VERSION=dev
+ARG COMMIT=unknown
+RUN CGO_ENABLED=1 go test ./... \
+ && CGO_ENABLED=1 go build -trimpath \
+    -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
+    -o /out/neworigami ./cmd/server
+
+FROM ${RUNTIME_IMAGE}
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="neworigami" \
+      org.opencontainers.image.description="A private, single-owner digital archive" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+RUN apk add --no-cache ca-certificates imagemagick fontconfig font-liberation ffmpeg poppler-utils sqlite-libs tzdata \
+ && fc-cache -f \
+ && addgroup -g 10001 -S neworigami \
+ && adduser -u 10001 -S -D -H -G neworigami neworigami \
+ && mkdir -p /app/data/uploads /app/data/backups /etc/ImageMagick-7 /etc/ImageMagick-6 \
+ && chown -R neworigami:neworigami /app/data
+COPY deploy/imagemagick-policy.xml /etc/ImageMagick-7/policy.xml
+COPY deploy/imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
+COPY --from=backend-build /out/neworigami /usr/local/bin/neworigami
+WORKDIR /app
+USER 10001:10001
+ENV ADDR=:8080 DATA_DIR=/app/data APP_ENV=production COOKIE_SECURE=true LOG_FORMAT=json HOME=/tmp TMPDIR=/tmp MAGICK_TEMPORARY_PATH=/tmp CONTACT_SHEET_FONT=/usr/share/fonts/liberation/LiberationMono-Regular.ttf PDFINFO_BIN=/usr/bin/pdfinfo
+EXPOSE 8080
+VOLUME ["/app/data"]
+ENTRYPOINT ["/usr/local/bin/neworigami"]
