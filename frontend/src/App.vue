@@ -2,7 +2,6 @@
 import { computed, onMounted, watch } from 'vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import ImageLightbox from './components/ImageLightbox.vue'
-import OperationGardenFlash from './components/OperationGardenFlash.vue'
 import SiteShell from './components/SiteShell.vue'
 import { configureUnauthorizedHandler } from './lib/api.js'
 import { closeLightbox } from './state/lightbox.js'
@@ -25,10 +24,12 @@ import ProjectsView from './views/ProjectsView.vue'
 import ExhibitionsView from './views/ExhibitionsView.vue'
 import ExhibitionView from './views/ExhibitionView.vue'
 import FlowersView from './views/FlowersView.vue'
+import HouseView from './views/HouseView.vue'
 import LoginView from './views/LoginView.vue'
 import NotFoundView from './views/NotFoundView.vue'
 import ProjectFormView from './views/ProjectFormView.vue'
 import ProjectView from './views/ProjectView.vue'
+import ProjectIDRedirectView from './views/ProjectIDRedirectView.vue'
 import RegisterView from './views/RegisterView.vue'
 import ResetPasswordView from './views/ResetPasswordView.vue'
 
@@ -79,6 +80,7 @@ const currentView = computed(() => {
     return AccountDashboard
   }
   if (/^\/exhibitions\/[^/]+\/?$/.test(route.path)) return ExhibitionView
+  if (/^\/project-id\/\d+\/?$/.test(route.path)) return ProjectIDRedirectView
   if (projectSlug(route.path)) return ProjectView
   if (projectEditSlug(route.path)) return ProjectFormView
 
@@ -89,6 +91,11 @@ const currentView = computed(() => {
       return ProjectsView
     case '/projects':
       return ProjectsView
+    case '/house':
+      return HouseView
+    case '/internal-topology':
+      queueMicrotask(() => navigate('/house', { replace: true, bypassGuard: true }))
+      return HouseView
     case '/exhibitions':
     case '/exhibitions/':
       return ExhibitionsView
@@ -155,5 +162,4 @@ onMounted(loadSession)
   <SiteShell><component :is="currentView" :key="routeKey" /></SiteShell>
   <ImageLightbox />
   <ConfirmDialog />
-  <OperationGardenFlash />
 </template>

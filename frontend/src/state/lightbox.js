@@ -15,10 +15,12 @@ export const lightbox = reactive({
 })
 
 function normalizeItem(item, alt) {
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false
   if (typeof item === 'string') return { url: item, alt, title: 'untitled', description: '', date: '', deep_link: '' }
   return {
     id: item?.id || '',
-    url: item?.url || item?.src || '',
+    url: reducedMotion && item?.animated && item?.poster_url ? item.poster_url : (item?.url || item?.src || ''),
+    original_url: item?.url || item?.src || '',
     srcset: item?.srcset || '',
     sources: item?.sources || [],
     alt: item?.alt_text || item?.alt || alt,
@@ -38,6 +40,10 @@ function normalizeItem(item, alt) {
     lens: item?.lens || '',
     exposure: item?.exposure || '',
     iso: item?.iso || '',
+    animated: Boolean(item?.animated),
+    frame_count: Number(item?.frame_count) || 0,
+    duration_ms: Number(item?.duration_ms) || 0,
+    poster_url: item?.poster_url || '',
   }
 }
 

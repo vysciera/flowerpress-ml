@@ -37,6 +37,10 @@ type MediaAsset struct {
 	SHA256           string            `json:"sha256,omitempty"`
 	ColorProfile     string            `json:"color_profile,omitempty"`
 	Derivatives      []ImageDerivative `json:"derivatives,omitempty"`
+	Animated         bool              `json:"animated,omitempty"`
+	FrameCount       int               `json:"frame_count,omitempty"`
+	DurationMS       int               `json:"duration_ms,omitempty"`
+	PosterPath       string            `json:"poster_path,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
@@ -58,6 +62,10 @@ type PublicMediaAsset struct {
 	SrcSet           string            `json:"srcset,omitempty"`
 	UsageCount       int               `json:"usage_count"`
 	ProjectIDs       []int64           `json:"project_ids,omitempty"`
+	Animated         bool              `json:"animated,omitempty"`
+	FrameCount       int               `json:"frame_count,omitempty"`
+	DurationMS       int               `json:"duration_ms,omitempty"`
+	PosterURL        string            `json:"poster_url,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
@@ -314,6 +322,10 @@ func (s *Store) ensureMediaAssetsLocked() bool {
 			asset.SHA256 = image.SHA256
 			asset.ColorProfile = image.ColorProfile
 			asset.Derivatives = append([]ImageDerivative(nil), image.Derivatives...)
+			asset.Animated = image.Animated
+			asset.FrameCount = image.FrameCount
+			asset.DurationMS = image.DurationMS
+			asset.PosterPath = image.PosterPath
 		}
 		s.database.NextMediaID++
 		s.database.MediaAssets = append(s.database.MediaAssets, asset)
@@ -381,7 +393,8 @@ func (asset MediaAsset) Public() PublicMediaAsset {
 		ID: asset.ID, Path: asset.Path, URL: publicUploadURL(asset.Path), OriginalName: asset.OriginalName,
 		Title: asset.Title, AltText: asset.AltText, Width: asset.Width, Height: asset.Height, SizeBytes: asset.SizeBytes,
 		ProcessingStatus: status, SHA256: asset.SHA256, ColorProfile: asset.ColorProfile,
-		Sources: sources, SrcSet: srcset, CreatedAt: asset.CreatedAt, UpdatedAt: asset.UpdatedAt,
+		Sources: sources, SrcSet: srcset, Animated: asset.Animated, FrameCount: asset.FrameCount,
+		DurationMS: asset.DurationMS, PosterURL: publicUploadURL(asset.PosterPath), CreatedAt: asset.CreatedAt, UpdatedAt: asset.UpdatedAt,
 	}
 }
 
@@ -572,7 +585,7 @@ func (s *Store) MediaAssetByID(id int64) (MediaAsset, error) {
 	return MediaAsset{}, ErrNotFound
 }
 
-func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, height int, sizeBytes int64, processingStatus, sha256, colorProfile string, derivatives []ImageDerivative) (MediaAsset, error) {
+func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, height int, sizeBytes int64, processingStatus, sha256, colorProfile string, derivatives []ImageDerivative, animated bool, frameCount, durationMS int, posterPath string) (MediaAsset, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for index := range s.database.MediaAssets {
@@ -588,6 +601,10 @@ func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, heig
 		asset.SHA256 = strings.TrimSpace(sha256)
 		asset.ColorProfile = strings.TrimSpace(colorProfile)
 		asset.Derivatives = append([]ImageDerivative(nil), derivatives...)
+		asset.Animated = animated
+		asset.FrameCount = frameCount
+		asset.DurationMS = durationMS
+		asset.PosterPath = strings.TrimPrefix(strings.TrimSpace(posterPath), "/")
 		if asset.ProcessingStatus == "" {
 			asset.ProcessingStatus = "ready"
 		}
@@ -606,6 +623,10 @@ func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, heig
 				image.SHA256 = asset.SHA256
 				image.ColorProfile = asset.ColorProfile
 				image.Derivatives = append([]ImageDerivative(nil), asset.Derivatives...)
+				image.Animated = asset.Animated
+				image.FrameCount = asset.FrameCount
+				image.DurationMS = asset.DurationMS
+				image.PosterPath = asset.PosterPath
 			}
 		}
 		if err := s.saveLocked(); err != nil {

@@ -17,13 +17,14 @@ const dirty = ref(false)
 const previewOpen = ref(false)
 const revisionsOpen = ref(false)
 const revisions = ref([])
+const projects = ref([])
 const autosavedAt = ref('')
 let autosaveTimer
 const autosaveKey = 'neworigami-about-autosave'
 
 async function load() {
   try {
-    const [data, revisionData] = await Promise.all([api('/api/admin/about'), api('/api/admin/about/revisions')])
+    const [data, revisionData, projectData] = await Promise.all([api('/api/admin/about'), api('/api/admin/about/revisions'), api('/api/projects?admin=1&limit=100')])
     form.text = data.about.draft_text || data.about.text || ''
     form.links = (data.about.draft_links?.length ? data.about.draft_links : data.about.contact_links) || []
     form.imageURL = data.draft_image_url || data.public.image_url || ''
@@ -36,6 +37,7 @@ async function load() {
     form.imageAltText = metadata.alt_text || ''
     form.imageSize = data.about.draft_image_display_size || data.about.image_display_size || data.public.image_display_size || 'large'
     revisions.value = revisionData.revisions || []
+    projects.value = projectData.projects || []
     const stored = JSON.parse(localStorage.getItem(autosaveKey) || 'null')
     const updatedAt = data.about.updated_at || data.public.updated_at
     if (stored?.saved_at && (!updatedAt || new Date(stored.saved_at) > new Date(updatedAt))) {
@@ -180,7 +182,7 @@ async function restoreRevision(revision) {
       <h1>account / about editor</h1><a href="/account" @click="routeClick($event, '/account')">← back to dashboard</a>
       <FlashMessage :message="message" /><FlashMessage :message="error" kind="error" />
       <p class="autosave-status">{{ autosavedAt ? `local autosave: ${new Date(autosavedAt).toLocaleTimeString()}` : 'local autosave begins after the first change' }}</p>
-      <section><h2>1. about text</h2><MarkdownEditor v-model="form.text" :rows="20" aria-label="About page text" /></section>
+      <section><h2>1. about text</h2><MarkdownEditor v-model="form.text" :rows="24" aria-label="About page text" :internal-links="projects" /></section>
       <section class="about-image-editor-section">
         <h2>2. about image</h2><p class="about-image-source-note">{{ form.usingUserPhoto ? 'Using the account user photo. Upload an image here to use a different About image.' : 'Using a dedicated About image.' }}</p>
         <div class="about-image-editor-grid">

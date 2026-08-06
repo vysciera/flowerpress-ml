@@ -439,6 +439,9 @@ func (s *Server) restoreRehearsal(w http.ResponseWriter, _ *http.Request, user s
 				expected[asset.Path] = asset.SHA256
 			}
 		}
+		if asset.PosterPath != "" {
+			paths[asset.PosterPath] = struct{}{}
+		}
 		for _, derivative := range asset.Derivatives {
 			if derivative.Path != "" {
 				paths[derivative.Path] = struct{}{}

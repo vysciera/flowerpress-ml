@@ -189,10 +189,11 @@ function listeningLine(track) {
             <div><dt>archived</dt><dd>{{ data.stats.archived }}</dd></div>
             <div><dt>exhibitions</dt><dd>{{ data.stats.exhibitions }}</dd></div>
             <div><dt>media library</dt><dd>{{ data.stats.media_assets }}</dd></div>
+            <div><dt>uploaded ZIPs</dt><dd>{{ data.stats.uploaded_zips }}</dd></div>
             <div><dt>uploaded audio</dt><dd>{{ data.stats.uploaded_audio }}</dd></div>
             <div><dt>uploaded documents</dt><dd>{{ data.stats.uploaded_documents }}</dd></div>
-            <div><dt>uploaded ZIPs</dt><dd>{{ data.stats.uploaded_zips }}</dd></div>
             <div><dt>listening posts</dt><dd>{{ data.stats.listening_publications }}</dd></div>
+            <div><dt style="color: #89cff0">houses</dt><dd>{{ data.stats.houses }}</dd></div>
           </dl>
         </section>
 

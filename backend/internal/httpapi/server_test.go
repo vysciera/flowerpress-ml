@@ -333,6 +333,81 @@ func TestMediaLibraryUsageAndStableReplacement(t *testing.T) {
 	}
 }
 
+func TestMediaLibraryAssetCanBeSelectedAsDedicatedThumbnail(t *testing.T) {
+	server, client, csrf := newTestServer(t)
+	defer server.Close()
+	registerTestUser(t, server, client, csrf)
+
+	mediaBody, mediaType := multipartBody(t, nil, []multipartTestFile{{Field: "image", Filename: "thumbnail.png", Contents: tinyPNG()}})
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/media", mediaBody)
+	req.Header.Set("Content-Type", mediaType)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("upload media = %d", res.StatusCode)
+	}
+	var uploaded struct {
+		Media []store.PublicMediaAsset `json:"media"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&uploaded); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(uploaded.Media) != 1 {
+		t.Fatalf("uploaded media = %#v", uploaded.Media)
+	}
+
+	projectBody, projectType := multipartBody(t, map[string][]string{
+		"title":              {"Thumbnail only"},
+		"type":               {"Article"},
+		"status":             {"Draft"},
+		"thumbnail_media_id": {strconv.FormatInt(uploaded.Media[0].ID, 10)},
+	}, nil)
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/projects", projectBody)
+	req.Header.Set("Content-Type", projectType)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		t.Fatalf("create project = %d: %s", res.StatusCode, body)
+	}
+	var created struct {
+		Project store.PublicProject `json:"project"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if created.Project.ThumbnailURL != uploaded.Media[0].URL {
+		t.Fatalf("thumbnail = %q, media = %q", created.Project.ThumbnailURL, uploaded.Media[0].URL)
+	}
+	if created.Project.ThumbnailImage == nil || created.Project.ThumbnailImage.ID != "thumbnail" || len(created.Project.Images) != 0 {
+		t.Fatalf("media thumbnail should remain a dedicated thumbnail: %#v", created.Project)
+	}
+
+	res, err = client.Get(server.URL + "/api/media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listing struct {
+		Media []store.PublicMediaAsset `json:"media"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&listing); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(listing.Media) != 1 || listing.Media[0].UsageCount != 1 || len(listing.Media[0].ProjectIDs) != 1 || listing.Media[0].ProjectIDs[0] != created.Project.ID {
+		t.Fatalf("thumbnail media usage = %#v", listing.Media)
+	}
+}
+
 func TestProjectUploadExceedsLegacyTenMegabyteLimit(t *testing.T) {
 	server, client, csrf := newTestServer(t)
 	defer server.Close()
@@ -362,13 +437,17 @@ func TestProjectFormValidation(t *testing.T) {
 	values := url.Values{"slug": {"field-notes"}, "title": {"Field Notes"}, "date_year": {""}, "description": {"Summary"}, "type": {"Article"}, "status": {"Published"}}
 	r := httptest.NewRequest(http.MethodPost, "/api/projects", bytes.NewBufferString(values.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if _, err := projectFromForm(r); err == nil || err.Error() != "text is required" {
-		t.Fatalf("missing text = %v", err)
+	p, err := projectFromForm(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateProjectContent(p, nil, nil); err == nil || err.Error() != "content is required before publishing" {
+		t.Fatalf("missing content = %v", err)
 	}
 	values.Set("text", "Full text")
 	r = httptest.NewRequest(http.MethodPost, "/api/projects", bytes.NewBufferString(values.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	p, err := projectFromForm(r)
+	p, err = projectFromForm(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1516,5 +1595,84 @@ func TestAccountExportIsZIPAttachment(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("export ZIP is missing content.json")
+	}
+}
+
+func TestHouseWordCountUsesWholeWords(t *testing.T) {
+	if got := houseWordCount("house HOUSE houseboat", "a house, beside the house."); got != 4 {
+		t.Fatalf("houseWordCount = %d, want 4", got)
+	}
+}
+
+func TestProjectCanReuseExistingAsset(t *testing.T) {
+	server, client, csrf := newTestServer(t)
+	defer server.Close()
+	registerTestUser(t, server, client, csrf)
+
+	metadata, _ := json.Marshal([]map[string]any{{
+		"title": "source notes", "display_mode": "inline", "download_enabled": true,
+	}})
+	body, kind := multipartBody(t, map[string][]string{
+		"slug": {"asset-source"}, "title": {"Asset Source"}, "text": {"source"},
+		"type": {"Article"}, "status": {"Published"}, "new_asset_metadata": {string(metadata)},
+	}, []multipartTestFile{{Field: "assets", Filename: "source.txt", Contents: []byte("shared file\n")}})
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+	req.Header.Set("Content-Type", kind)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		contents, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		t.Fatalf("create source project = %d: %s", res.StatusCode, contents)
+	}
+	var source struct {
+		Project store.PublicProject `json:"project"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&source); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(source.Project.Assets) != 1 {
+		t.Fatalf("source assets = %d", len(source.Project.Assets))
+	}
+
+	reused, _ := json.Marshal([]map[string]any{{
+		"project_id":       source.Project.ID,
+		"asset_id":         source.Project.Assets[0].ID,
+		"title":            "reused notes",
+		"display_mode":     "inline",
+		"download_enabled": true,
+	}})
+	body, kind = multipartBody(t, map[string][]string{
+		"slug": {"asset-target"}, "title": {"Asset Target"}, "text": {"target"},
+		"type": {"Article"}, "status": {"Published"}, "library_assets": {string(reused)},
+	}, nil)
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+	req.Header.Set("Content-Type", kind)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		contents, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		t.Fatalf("create target project = %d: %s", res.StatusCode, contents)
+	}
+	var target struct {
+		Project store.PublicProject `json:"project"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&target); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(target.Project.Assets) != 1 || target.Project.Assets[0].Title != "reused notes" {
+		t.Fatalf("target assets = %#v", target.Project.Assets)
+	}
+	if target.Project.Assets[0].ID == source.Project.Assets[0].ID {
+		t.Fatal("reused asset should receive a project-local ID")
 	}
 }

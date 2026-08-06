@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -163,34 +164,39 @@ func (a ProjectAsset) Public(projectKey string) PublicProjectAsset {
 }
 
 type ProjectPublication struct {
-	RouteCaptured     bool           `json:"route_captured,omitempty"`
-	AccessCaptured    bool           `json:"access_captured,omitempty"`
-	ResourceName      string         `json:"resource_name"`
-	Slug              string         `json:"slug,omitempty"`
-	SlugHistory       []string       `json:"slug_history,omitempty"`
-	Title             string         `json:"title"`
-	DateYear          string         `json:"date_year"`
-	Description       string         `json:"description"`
-	Text              string         `json:"text"`
-	Type              string         `json:"type"`
-	SortOrder         int            `json:"sort_order,omitempty"`
-	Group             string         `json:"group,omitempty"`
-	CollectionView    string         `json:"collection_view"`
-	ParentProjectID   int64          `json:"parent_project_id,omitempty"`
-	PreviousProjectID int64          `json:"previous_project_id,omitempty"`
-	NextProjectID     int64          `json:"next_project_id,omitempty"`
-	RelatedProjectIDs []int64        `json:"related_project_ids,omitempty"`
-	Images            []ProjectImage `json:"images,omitempty"`
-	Assets            []ProjectAsset `json:"assets,omitempty"`
-	ThumbnailPath     string         `json:"thumbnail_path,omitempty"`
-	ThumbnailImageID  string         `json:"thumbnail_image_id,omitempty"`
-	PasswordHash      string         `json:"password_hash,omitempty"`
-	PasswordHint      string         `json:"password_hint,omitempty"`
-	PublishedAt       time.Time      `json:"published_at"`
+	RouteCaptured         bool           `json:"route_captured,omitempty"`
+	AccessCaptured        bool           `json:"access_captured,omitempty"`
+	ResourceName          string         `json:"resource_name"`
+	Slug                  string         `json:"slug,omitempty"`
+	SlugHistory           []string       `json:"slug_history,omitempty"`
+	Title                 string         `json:"title"`
+	DateYear              string         `json:"date_year"`
+	Description           string         `json:"description"`
+	Text                  string         `json:"text"`
+	Type                  string         `json:"type"`
+	SortOrder             int            `json:"sort_order,omitempty"`
+	Group                 string         `json:"group,omitempty"`
+	CollectionView        string         `json:"collection_view"`
+	ReadingMode           string         `json:"reading_mode"`
+	ArtifactLayout        string         `json:"artifact_layout,omitempty"`
+	ArtifactSubtype       string         `json:"artifact_subtype,omitempty"`
+	HideArtifactImageInfo bool           `json:"hide_artifact_image_info,omitempty"`
+	HideBacklinks         bool           `json:"hide_backlinks,omitempty"`
+	ParentProjectID       int64          `json:"parent_project_id,omitempty"`
+	PreviousProjectID     int64          `json:"previous_project_id,omitempty"`
+	NextProjectID         int64          `json:"next_project_id,omitempty"`
+	RelatedProjectIDs     []int64        `json:"related_project_ids,omitempty"`
+	Images                []ProjectImage `json:"images,omitempty"`
+	Assets                []ProjectAsset `json:"assets,omitempty"`
+	ThumbnailPath         string         `json:"thumbnail_path,omitempty"`
+	ThumbnailImageID      string         `json:"thumbnail_image_id,omitempty"`
+	PasswordHash          string         `json:"password_hash,omitempty"`
+	PasswordHint          string         `json:"password_hint,omitempty"`
+	PublishedAt           time.Time      `json:"published_at"`
 }
 
 func PublicationFromProject(p Project) *ProjectPublication {
-	return &ProjectPublication{RouteCaptured: true, AccessCaptured: true, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title, DateYear: p.DateYear, Description: p.Description, Text: p.Text, Type: p.Type, SortOrder: p.SortOrder, Group: p.Group, CollectionView: p.CollectionView, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID, NextProjectID: p.NextProjectID, RelatedProjectIDs: append([]int64(nil), p.RelatedProjectIDs...), Images: append([]ProjectImage(nil), p.Images...), Assets: append([]ProjectAsset(nil), p.Assets...), ThumbnailPath: p.ThumbnailPath, ThumbnailImageID: p.ThumbnailImageID, PasswordHash: p.PasswordHash, PasswordHint: p.PasswordHint, PublishedAt: time.Now().UTC()}
+	return &ProjectPublication{RouteCaptured: true, AccessCaptured: true, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title, DateYear: p.DateYear, Description: p.Description, Text: p.Text, Type: p.Type, SortOrder: p.SortOrder, Group: p.Group, CollectionView: p.CollectionView, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, HideArtifactImageInfo: p.HideArtifactImageInfo, HideBacklinks: p.HideBacklinks, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID, NextProjectID: p.NextProjectID, RelatedProjectIDs: append([]int64(nil), p.RelatedProjectIDs...), Images: append([]ProjectImage(nil), p.Images...), Assets: append([]ProjectAsset(nil), p.Assets...), ThumbnailPath: p.ThumbnailPath, ThumbnailImageID: p.ThumbnailImageID, PasswordHash: p.PasswordHash, PasswordHint: p.PasswordHint, PublishedAt: time.Now().UTC()}
 }
 
 func (p Project) PublishedCopy() Project {
@@ -211,6 +217,11 @@ func (p Project) PublishedCopy() Project {
 	p.SortOrder = v.SortOrder
 	p.Group = v.Group
 	p.CollectionView = v.CollectionView
+	p.ReadingMode = v.ReadingMode
+	p.ArtifactLayout = v.ArtifactLayout
+	p.ArtifactSubtype = v.ArtifactSubtype
+	p.HideArtifactImageInfo = v.HideArtifactImageInfo
+	p.HideBacklinks = v.HideBacklinks
 	p.ParentProjectID = v.ParentProjectID
 	p.PreviousProjectID = v.PreviousProjectID
 	p.NextProjectID = v.NextProjectID
@@ -236,6 +247,8 @@ type SiteSettings struct {
 	Intro                string    `json:"intro,omitempty"`
 	FeaturedProjectIDs   []int64   `json:"featured_project_ids,omitempty"`
 	FeaturedExhibitionID int64     `json:"featured_exhibition_id,omitempty"`
+	HouseDescription     string    `json:"house_description,omitempty"`
+	HouseDate            string    `json:"house_date,omitempty"`
 	UpdatedAt            time.Time `json:"updated_at,omitempty"`
 }
 
@@ -269,6 +282,14 @@ func (s *Store) SaveSettings(settings SiteSettings) (SiteSettings, error) {
 		settings.SiteTitle = "new origami."
 	}
 	settings.Intro = strings.TrimSpace(settings.Intro)
+	settings.HouseDescription = strings.TrimSpace(settings.HouseDescription)
+	settings.HouseDate = strings.TrimSpace(settings.HouseDate)
+	if len(settings.HouseDescription) > 2000 {
+		return SiteSettings{}, errors.New("house node description is too long")
+	}
+	if len(settings.HouseDate) > 120 {
+		return SiteSettings{}, errors.New("house node date is too long")
+	}
 	settings.FeaturedProjectIDs = uniqueInt64s(settings.FeaturedProjectIDs, 0)
 	settings.UpdatedAt = time.Now().UTC()
 	s.database.SiteSettings = settings

@@ -29,6 +29,7 @@ import (
 )
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{3,32}$`)
+var houseWordPattern = regexp.MustCompile(`(?i)\bhouse\b`)
 
 type Config struct {
 	SetupToken            string
@@ -119,6 +120,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/password-reset", s.rateLimit("password-reset", 4, 15*time.Minute, s.requireCSRF(s.passwordReset)))
 
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)
+	s.mux.HandleFunc("GET /api/house", s.houseTopology)
+	s.mux.HandleFunc("GET /api/internal-topology", s.houseTopology)
+	s.mux.HandleFunc("GET /api/account/house", s.requireUser(s.houseTopologyAdmin))
+	s.mux.HandleFunc("PUT /api/account/house", s.requireCSRF(s.requireUser(s.updateHouseTopology)))
 	s.mux.HandleFunc("GET /api/projects/{slug}", s.getProject)
 	s.mux.HandleFunc("POST /api/projects/{slug}/unlock", s.rateLimit("project-unlock", 12, 15*time.Minute, s.requireCSRF(s.unlockProject)))
 	s.mux.HandleFunc("POST /api/projects", s.requireCSRF(s.requireUser(s.createProject)))
@@ -658,11 +663,14 @@ func publicProjectRouteAllowed(r *http.Request, p store.Project) bool {
 	return false
 }
 
-func (s *Server) projectResponse(p store.Project, redirected bool) map[string]any {
-	backlinks := s.store.ProjectBacklinks(p.ID)
-	publicBacklinks := make([]store.PublicProject, 0, len(backlinks))
-	for _, backlink := range backlinks {
-		publicBacklinks = append(publicBacklinks, backlink.Public())
+func (s *Server) projectResponse(p store.Project, redirected bool, includeBacklinks bool) map[string]any {
+	publicBacklinks := []store.PublicProject{}
+	if includeBacklinks {
+		backlinks := s.store.ProjectBacklinks(p.ID)
+		publicBacklinks = make([]store.PublicProject, 0, len(backlinks))
+		for _, backlink := range backlinks {
+			publicBacklinks = append(publicBacklinks, backlink.Public())
+		}
 	}
 	return map[string]any{"project": p.Public(), "redirected": redirected, "backlinks": publicBacklinks}
 }
@@ -690,7 +698,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusLocked, map[string]any{"message": "project password required", "password_required": true, "project": public, "redirected": redirected})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.projectResponse(display, redirected))
+	writeJSON(w, http.StatusOK, s.projectResponse(display, redirected, owner || review || !display.HideBacklinks))
 }
 
 func (s *Server) unlockProject(w http.ResponseWriter, r *http.Request) {
@@ -723,7 +731,7 @@ func (s *Server) unlockProject(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.projectResponse(display, redirected))
+	writeJSON(w, http.StatusOK, s.projectResponse(display, redirected, !display.HideBacklinks))
 }
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request, user store.User) {
 	if !s.parseProjectMultipart(w, r) {
@@ -774,7 +782,14 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, user stor
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	project.Assets, err = mergeProjectAssets(nil, nil, assets)
+	reusedAssets, err := s.reusedProjectAssets(r.MultipartForm)
+	if err != nil {
+		s.removeUnusedUploads(projectImagePaths(uploadedImages))
+		s.removeUnusedUploads(assetPaths(assets))
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	project.Assets, err = mergeProjectAssets(nil, nil, append(reusedAssets, assets...))
 	if err != nil {
 		s.removeUnusedUploads(assetPaths(assets))
 		s.removeUnusedUploads(projectImagePaths(uploadedImages))
@@ -782,7 +797,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, user stor
 		return
 	}
 	baseImages := deduplicateProjectImages(append(libraryImages, uploadedImages...))
-	if err := validateProjectMedia(len(baseImages), len(assets)); err != nil {
+	if err := validateProjectContent(project, baseImages, project.Assets); err != nil {
 		s.removeUnusedUploads(projectImagePaths(uploadedImages))
 		s.removeUnusedUploads(assetPaths(assets))
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
@@ -795,7 +810,15 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, user stor
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	thumbnailPath, thumbnailImageID, err := resolveThumbnail(r.MultipartForm, nil, baseImages, uploadedThumbnail, "", "", nil)
+	mediaThumbnailPath, err := s.selectedMediaThumbnailPath(r.MultipartForm)
+	if err != nil {
+		s.removeUnusedUploads(projectImagePaths(uploadedImages))
+		removeUpload(s.config.DataDir, uploadedThumbnail)
+		s.removeUnusedUploads(assetPaths(assets))
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	thumbnailPath, thumbnailImageID, err := resolveThumbnail(r.MultipartForm, nil, baseImages, uploadedThumbnail, mediaThumbnailPath, "", "", nil)
 	if err != nil {
 		s.removeUnusedUploads(projectImagePaths(uploadedImages))
 		removeUpload(s.config.DataDir, uploadedThumbnail)
@@ -900,7 +923,14 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, user stor
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	replacement.Assets, err = mergeProjectAssets(existing.Assets, retainedAssets, newAssets)
+	reusedAssets, err := s.reusedProjectAssets(r.MultipartForm)
+	if err != nil {
+		s.removeUnusedUploads(projectImagePaths(newImages))
+		s.removeUnusedUploads(assetPaths(newAssets))
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	replacement.Assets, err = mergeProjectAssets(existing.Assets, retainedAssets, append(reusedAssets, newAssets...))
 	if err != nil {
 		s.removeUnusedUploads(projectImagePaths(newImages))
 		s.removeUnusedUploads(assetPaths(newAssets))
@@ -909,7 +939,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, user stor
 	}
 	added := deduplicateProjectImages(append(libraryImages, newImages...))
 	baseImages := deduplicateProjectImages(append(append([]store.ProjectImage(nil), retained...), added...))
-	if err := validateProjectMedia(len(baseImages), len(replacement.Assets)); err != nil {
+	if err := validateProjectContent(replacement, baseImages, replacement.Assets); err != nil {
 		s.removeUnusedUploads(projectImagePaths(newImages))
 		s.removeUnusedUploads(assetPaths(newAssets))
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
@@ -922,7 +952,15 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, user stor
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	thumbnailPath, thumbnailImageID, err := resolveThumbnail(r.MultipartForm, retained, added, uploadedThumbnail, existing.ThumbnailPath, existing.ThumbnailImageID, existing.Images)
+	mediaThumbnailPath, err := s.selectedMediaThumbnailPath(r.MultipartForm)
+	if err != nil {
+		s.removeUnusedUploads(projectImagePaths(newImages))
+		removeUpload(s.config.DataDir, uploadedThumbnail)
+		s.removeUnusedUploads(assetPaths(newAssets))
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	thumbnailPath, thumbnailImageID, err := resolveThumbnail(r.MultipartForm, retained, added, uploadedThumbnail, mediaThumbnailPath, existing.ThumbnailPath, existing.ThumbnailImageID, existing.Images)
 	if err != nil {
 		s.removeUnusedUploads(projectImagePaths(newImages))
 		removeUpload(s.config.DataDir, uploadedThumbnail)
@@ -1024,6 +1062,18 @@ func projectFromForm(r *http.Request) (store.Project, error) {
 	if err != nil {
 		return store.Project{}, err
 	}
+	readingMode, err := parseReadingMode(r.FormValue("reading_mode"))
+	if err != nil {
+		return store.Project{}, err
+	}
+	artifactLayout, err := parseArtifactLayout(r.FormValue("artifact_layout"))
+	if err != nil {
+		return store.Project{}, err
+	}
+	artifactSubtype, err := parseArtifactSubtype(r.FormValue("artifact_subtype"))
+	if err != nil {
+		return store.Project{}, err
+	}
 	publishAt, err := parseOptionalTime(r.FormValue("publish_at"))
 	if err != nil {
 		return store.Project{}, errors.New("scheduled publication time is invalid")
@@ -1043,28 +1093,27 @@ func projectFromForm(r *http.Request) (store.Project, error) {
 		Slug:        strings.TrimSpace(r.FormValue("slug")), Title: strings.TrimSpace(r.FormValue("title")),
 		DateYear: strings.TrimSpace(r.FormValue("date_year")), Description: strings.TrimSpace(r.FormValue("description")),
 		Text: strings.TrimSpace(r.FormValue("text")), Type: projectType, Status: status, PublishAt: publishAt,
-		SortOrder: sortOrder, Group: strings.TrimSpace(r.FormValue("group")), CollectionView: collectionView,
-		PasswordHint:      strings.TrimSpace(r.FormValue("password_hint")),
-		ParentProjectID:   parseOptionalInt64(r.FormValue("parent_project_id")),
-		PreviousProjectID: parseOptionalInt64(r.FormValue("previous_project_id")),
-		NextProjectID:     parseOptionalInt64(r.FormValue("next_project_id")),
+		SortOrder: sortOrder, Group: strings.TrimSpace(r.FormValue("group")), CollectionView: collectionView, ReadingMode: readingMode, ArtifactLayout: artifactLayout, ArtifactSubtype: artifactSubtype,
+		HideArtifactImageInfo: strings.EqualFold(strings.TrimSpace(r.FormValue("hide_artifact_image_info")), "true") || strings.TrimSpace(r.FormValue("hide_artifact_image_info")) == "1",
+		HideBacklinks:         strings.EqualFold(strings.TrimSpace(r.FormValue("hide_backlinks")), "true") || strings.TrimSpace(r.FormValue("hide_backlinks")) == "1",
+		PasswordHint:          strings.TrimSpace(r.FormValue("password_hint")),
+		ParentProjectID:       parseOptionalInt64(r.FormValue("parent_project_id")),
+		PreviousProjectID:     parseOptionalInt64(r.FormValue("previous_project_id")),
+		NextProjectID:         parseOptionalInt64(r.FormValue("next_project_id")),
 	}
 	if raw := strings.TrimSpace(r.FormValue("related_project_ids")); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &project.RelatedProjectIDs); err != nil {
 			return store.Project{}, errors.New("related projects are invalid")
 		}
 	}
+	if project.Title == "" && project.Type == store.ProjectTypeArtifact {
+		project.Title = "untitled"
+	}
 	if project.Title == "" {
 		return store.Project{}, errors.New("title is required")
 	}
 	if err := store.ValidateSlug(project.Slug); err != nil {
 		return store.Project{}, err
-	}
-	if project.Description == "" {
-		return store.Project{}, errors.New("description is required")
-	}
-	if project.Text == "" {
-		return store.Project{}, errors.New("text is required")
 	}
 	if len(project.Title) > 160 || len(project.DateYear) > 80 || len(project.Description) > 20000 || len(project.Text) > 100000 || len(project.Group) > 120 || len(project.PasswordHint) > 240 {
 		return store.Project{}, errors.New("one or more fields are too long")
@@ -1099,8 +1148,10 @@ func parseProjectType(raw string) (string, error) {
 		return store.ProjectTypeArticle, nil
 	case "collection":
 		return store.ProjectTypeCollection, nil
+	case "artifact":
+		return store.ProjectTypeArtifact, nil
 	default:
-		return "", errors.New("project type must be Article or Collection")
+		return "", errors.New("project type must be Article, Collection, or Artifact")
 	}
 }
 
@@ -1138,9 +1189,107 @@ func parseCollectionView(raw string) (string, error) {
 	}
 }
 
-func validateProjectMedia(imageCount, assetCount int) error {
-	if imageCount < 1 && assetCount < 1 {
-		return errors.New("add at least one image, file, or audio asset")
+func parseReadingMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "paged":
+		return store.ReadingModePaged, nil
+	case "continuous":
+		return store.ReadingModeContinuous, nil
+	default:
+		return "", errors.New("reading mode must be Paged or Continuous")
+	}
+}
+
+func parseArtifactLayout(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "sidebyside", "side-by-side", "side by side", "horizontal":
+		return store.ArtifactLayoutSideBySide, nil
+	case "stacked", "vertical":
+		return store.ArtifactLayoutStacked, nil
+	default:
+		return "", errors.New("artifact layout must be side by side or stacked")
+	}
+}
+
+func parseArtifactSubtype(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case store.ArtifactSubtypeImage:
+		return store.ArtifactSubtypeImage, nil
+	case store.ArtifactSubtypeAudio:
+		return store.ArtifactSubtypeAudio, nil
+	case store.ArtifactSubtypeFile, "document":
+		return store.ArtifactSubtypeFile, nil
+	default:
+		return "", errors.New("artifact subtype must be image, audio, or file")
+	}
+}
+
+func validateProjectContent(project store.Project, images []store.ProjectImage, assets []store.ProjectAsset) error {
+	imageCount := len(images)
+	assetCount := len(assets)
+	if project.Type == store.ProjectTypeArtifact {
+		subtype := project.ArtifactSubtype
+		if subtype == "" {
+			subtype = store.ArtifactSubtypeImage
+			if assetCount > 0 {
+				if assets[0].Kind == store.AssetKindAudio {
+					subtype = store.ArtifactSubtypeAudio
+				} else {
+					subtype = store.ArtifactSubtypeFile
+				}
+			}
+		}
+		switch subtype {
+		case store.ArtifactSubtypeImage:
+			if imageCount > 3 {
+				return errors.New("image artifacts support up to three images")
+			}
+			if assetCount > 0 {
+				return errors.New("image artifacts cannot contain audio or file assets")
+			}
+		case store.ArtifactSubtypeAudio:
+			if imageCount > 0 {
+				return errors.New("audio artifacts cannot contain project images; use a dedicated thumbnail instead")
+			}
+			if assetCount > 1 {
+				return errors.New("audio artifacts support one audio asset")
+			}
+			if assetCount == 1 && assets[0].Kind != store.AssetKindAudio {
+				return errors.New("audio artifacts require an audio asset")
+			}
+		case store.ArtifactSubtypeFile:
+			if imageCount > 0 {
+				return errors.New("file artifacts cannot contain project images; use a dedicated thumbnail instead")
+			}
+			if assetCount > 1 {
+				return errors.New("file artifacts support one file asset")
+			}
+			if assetCount == 1 && assets[0].Kind == store.AssetKindAudio {
+				return errors.New("file artifacts cannot use an audio asset")
+			}
+		}
+	}
+	if project.Status == store.ProjectStatusDraft {
+		return nil
+	}
+	switch project.Type {
+	case store.ProjectTypeArtifact:
+		if imageCount < 1 && assetCount < 1 {
+			return errors.New("add an image, file, or audio asset before publishing")
+		}
+	case store.ProjectTypeCollection:
+		if strings.TrimSpace(project.Text) == "" {
+			return errors.New("content is required before publishing")
+		}
+		if imageCount < 1 {
+			return errors.New("collections require at least one image before publishing")
+		}
+	default:
+		if strings.TrimSpace(project.Text) == "" {
+			return errors.New("content is required before publishing")
+		}
 	}
 	return nil
 }
@@ -1369,9 +1518,34 @@ func deduplicateProjectImages(images []store.ProjectImage) []store.ProjectImage 
 	return out
 }
 
-func resolveThumbnail(form *multipart.Form, retained, added []store.ProjectImage, uploaded, currentPath, currentID string, existing []store.ProjectImage) (string, string, error) {
+func (s *Server) selectedMediaThumbnailPath(form *multipart.Form) (string, error) {
+	raw := strings.TrimSpace(lastFormValue(form, "thumbnail_media_id"))
+	if raw == "" {
+		return "", nil
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 1 {
+		return "", errors.New("selected thumbnail media is invalid")
+	}
+	asset, err := s.store.MediaAssetByID(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", errors.New("selected thumbnail media no longer exists")
+	}
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(asset.Path) == "" || strings.EqualFold(asset.ProcessingStatus, "failed") {
+		return "", errors.New("selected thumbnail media is unavailable")
+	}
+	return asset.Path, nil
+}
+
+func resolveThumbnail(form *multipart.Form, retained, added []store.ProjectImage, uploaded, mediaPath, currentPath, currentID string, existing []store.ProjectImage) (string, string, error) {
 	if uploaded != "" {
 		return uploaded, "", nil
+	}
+	if mediaPath != "" {
+		return mediaPath, "", nil
 	}
 	if values := form.Value["thumbnail_existing_id"]; len(values) > 0 {
 		raw := strings.TrimSpace(values[len(values)-1])
@@ -1639,9 +1813,49 @@ func (s *Server) updateAbout(w http.ResponseWriter, r *http.Request, _ store.Use
 	})
 }
 
+func houseWordCount(values ...string) int {
+	count := 0
+	for _, value := range values {
+		count += len(houseWordPattern.FindAllString(value, -1))
+	}
+	return count
+}
+
+func (s *Server) siteHouseCount(projects []store.Project, exhibitions []store.PublicExhibition, listening store.ListeningState) int {
+	count := 0
+	for _, project := range projects {
+		count += houseWordCount(project.Title, project.Description, project.Text, project.Group, project.PasswordHint)
+		for _, image := range project.Images {
+			count += houseWordCount(image.Title, image.Description, image.AltText)
+		}
+		for _, asset := range project.Assets {
+			count += houseWordCount(asset.Title, asset.Description, asset.Creator, asset.OriginalName)
+		}
+	}
+	about := s.store.About()
+	count += houseWordCount(about.Text, about.ImageMetadata.Title, about.ImageMetadata.Description, about.ImageMetadata.AltText)
+	for _, link := range about.ContactLinks {
+		count += houseWordCount(link.Label)
+	}
+	for _, exhibition := range exhibitions {
+		count += houseWordCount(exhibition.Title, exhibition.Text)
+		for _, item := range exhibition.Items {
+			count += houseWordCount(item.Caption)
+		}
+	}
+	settings := s.store.Settings()
+	count += houseWordCount(settings.SiteTitle, settings.Intro, settings.HouseDescription)
+	for _, motd := range listening.MOTDs {
+		count += houseWordCount(motd.Text)
+	}
+	count += houseWordCount(listening.Laboratory.LabelText, listening.Laboratory.Prefix, listening.Laboratory.Suffix, listening.Laboratory.CustomTemplate)
+	return count
+}
+
 func (s *Server) getAccount(w http.ResponseWriter, _ *http.Request, user store.User) {
 	projects := s.store.Projects(true)
-	exhibitions := len(s.store.Exhibitions(true))
+	exhibitionRecords := s.store.Exhibitions(true)
+	exhibitions := len(exhibitionRecords)
 	articles, collections, drafts, published, scheduled, unlisted, archived := 0, 0, 0, 0, 0, 0, 0
 	uploadedAudio, uploadedDocuments, uploadedZIPs := 0, 0, 0
 	recent := []store.PublicProject{}
@@ -1682,11 +1896,12 @@ func (s *Server) getAccount(w http.ResponseWriter, _ *http.Request, user store.U
 		}
 	}
 	listening := s.store.ListeningState()
+	houses := s.siteHouseCount(projects, exhibitionRecords, listening)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user.Public(), "stats": map[string]int{
 		"projects": len(projects), "articles": articles, "collections": collections,
 		"drafts": drafts, "published": published, "scheduled": scheduled, "unlisted": unlisted, "archived": archived, "exhibitions": exhibitions,
 		"uploaded_audio": uploadedAudio, "uploaded_documents": uploadedDocuments, "uploaded_zips": uploadedZIPs,
-		"media_assets": len(s.store.MediaAssets()), "listening_publications": len(listening.History),
+		"media_assets": len(s.store.MediaAssets()), "listening_publications": len(listening.History), "houses": houses,
 	}, "diagnostics": s.store.Diagnostics(), "recent_projects": recent, "listening": listening.Summary(strings.TrimSpace(s.config.LastFMAPIKey) != "")})
 }
 func (s *Server) updateUserPhoto(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -1934,6 +2149,7 @@ func (s *Server) saveProjectImages(form *multipart.Form, metadata []store.Projec
 		image.Path = asset.Path
 		image.Width, image.Height, image.SizeBytes, image.ProcessingStatus = asset.Width, asset.Height, asset.SizeBytes, asset.ProcessingStatus
 		image.SHA256, image.ColorProfile = asset.SHA256, asset.ColorProfile
+		image.Animated, image.FrameCount, image.DurationMS, image.PosterPath = asset.Animated, asset.FrameCount, asset.DurationMS, asset.PosterPath
 		absolute := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(asset.Path))
 		image.CapturedAt, image.Camera, image.Lens, image.Exposure, image.ISO = identifyEXIF(magickBinary(), absolute)
 		useEXIFDate := strings.EqualFold(strings.TrimSpace(lastFormValue(form, "use_exif_dates")), "true") || strings.TrimSpace(lastFormValue(form, "use_exif_dates")) == "1"

@@ -34,7 +34,7 @@ function formatDuration(seconds) {
 <template>
   <section v-if="visibleAssets.length" class="project-assets project-assets--unified">
     <h2>files/</h2>
-    <article v-for="asset in visibleAssets" :key="asset.id" class="project-asset-card" :class="`asset-${asset.kind}`">
+    <article v-for="asset in visibleAssets" :id="`asset-${asset.id}`" :key="asset.id" class="project-asset-card" :class="`asset-${asset.kind}`">
       <header>
         <div><strong>{{ asset.title || asset.original_name || 'untitled' }}</strong><u>{{ asset.format.toUpperCase() }}</u></div>
         <i v-if="asset.date">{{ asset.date }}</i>

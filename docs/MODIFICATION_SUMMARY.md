@@ -68,3 +68,22 @@ The default public favicon remains available even when the owner does not upload
 - Made the scrolling field and fixed Last.fm anchor invert independently on hover.
 - Reordered the transmissions workspace so diagnostics, public mode, weekly showcase, and MOTDs precede recent scrobbles.
 - Added an accessible collapse/expand control for populated recent-scrobble results.
+
+## Final interface wrap-up
+
+- Removed House graph zoom controls and wheel zoom; panning and reset-position remain.
+- Replaced the exhibition information symbol with a half-filled square mark.
+- Enlarged Artifact hosts to twice the visual size of their satellites and assigned satellites distinct elliptical orbital radii and speeds.
+- Streamlined project create/edit setup into a full-width type/view section followed by publication and routing sections.
+- Moved Artifact subtype selection directly below the project-type selector.
+- Removed implicit label nesting around Markdown editors so editor interaction no longer activates the heading toolbar button.
+- Centered Artifact audio controls, placed volume on its own row, and omitted empty Artifact description boxes.
+
+## Final media-library cleanup
+
+- Limited Current Images inversion to its header.
+- Tightened spacing between project editor sections.
+- Moved Relationships beneath Private Review Links.
+- Added reusable project-file selection with format filtering.
+- Removed the global uploading/saving overlay and project-save flash.
+- Added the dashboard `houses` statistic for whole-word occurrences in authored site content.
