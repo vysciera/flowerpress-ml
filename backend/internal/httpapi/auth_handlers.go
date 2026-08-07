@@ -17,6 +17,7 @@ import (
 )
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{3,32}$`)
+
 func (s *Server) currentUser(r *http.Request) (store.User, bool) {
 	uid, version, ok := s.sessions.UserIDVersion(r)
 	if !ok {
