@@ -81,3 +81,11 @@ Every visible textual occurrence of the word `house` outside controls, code, exi
 ## Garden
 
 The garden was restored to its earlier browser-local implementation. No owner-only SQLite synchronization or separate garden/laboratory/herbarium navigation was retained in this revision.
+
+## Orbital renderer architecture
+
+House now separates its animated SVG runtime from the owner dashboard. `HouseGraph.vue` owns animation time, trails, depth ordering, zoom, pan, selection, and draggable cards. `HouseDashboard.vue` owns stable native form controls and emits live configuration drafts through `HouseView.vue`. Dashboard controls therefore remain interactive while the graph continues to animate.
+
+Satellite controls are nested under their containing system. A single Artifact board exposes only that Artifact's satellites; a binary-system board exposes the collective satellites of both members. Every satellite can offset its local barycenter horizontally and vertically relative to either its host Artifact or the shared binary barycenter.
+
+Binary systems may be named. Their authored name is mirrored onto both member settings and appears on the binary-system node card. Global orbital configuration supplies playback, trail, depth, Artifact reset, and satellite reset values, but path visibility remains a per-Artifact, per-binary-system, or per-satellite choice.

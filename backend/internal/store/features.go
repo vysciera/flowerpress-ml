@@ -80,6 +80,10 @@ type ContentExport struct {
 	Exhibitions           []Exhibition             `json:"exhibitions,omitempty"`
 	AuditLog              []AuditEntry             `json:"audit_log,omitempty"`
 	SiteSettings          SiteSettings             `json:"site_settings,omitempty"`
+	HouseNodeSettings     []HouseNodeSetting       `json:"house_node_settings,omitempty"`
+	HouseEdgeSettings     []HouseEdgeSetting       `json:"house_edge_settings,omitempty"`
+	HouseOrbitGlobals     HouseOrbitGlobalSettings `json:"house_orbit_globals,omitempty"`
+	HouseOrbitSettings    []HouseOrbitSetting      `json:"house_orbit_settings,omitempty"`
 	LastFMSettings        LastFMSettings           `json:"lastfm_settings,omitempty"`
 	ListeningPublished    *ListeningPublication    `json:"listening_published,omitempty"`
 	ListeningVisible      bool                     `json:"listening_visible,omitempty"`
@@ -447,11 +451,16 @@ func (s *Store) ContentExport() ContentExport {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	export := ContentExport{
-		Version: 5, ExportedAt: time.Now().UTC(), Projects: append([]Project(nil), s.database.Projects...),
+		Version: 6, ExportedAt: time.Now().UTC(), Projects: append([]Project(nil), s.database.Projects...),
 		About: s.database.About, MediaAssets: append([]MediaAsset(nil), s.database.MediaAssets...),
 		Exhibitions: append([]Exhibition(nil), s.database.Exhibitions...), AuditLog: append([]AuditEntry(nil), s.database.AuditLog...),
-		SiteSettings: s.database.SiteSettings, LastFMSettings: s.database.LastFMSettings,
-		ListeningVisible: s.database.ListeningVisible, ListeningHistory: append([]ListeningPublication(nil), s.database.ListeningHistory...),
+		SiteSettings:       s.database.SiteSettings,
+		HouseNodeSettings:  append([]HouseNodeSetting(nil), s.database.HouseNodeSettings...),
+		HouseEdgeSettings:  append([]HouseEdgeSetting(nil), s.database.HouseEdgeSettings...),
+		HouseOrbitGlobals:  normalizeHouseOrbitGlobals(s.database.HouseOrbitGlobals),
+		HouseOrbitSettings: append([]HouseOrbitSetting(nil), s.database.HouseOrbitSettings...),
+		LastFMSettings:     s.database.LastFMSettings,
+		ListeningVisible:   s.database.ListeningVisible, ListeningHistory: append([]ListeningPublication(nil), s.database.ListeningHistory...),
 		TransmissionMode: s.database.TransmissionMode, WeeklyShowcase: append([]ListeningTrack(nil), s.database.WeeklyShowcase...), WeeklyShowcaseFrom: s.database.WeeklyShowcaseFrom, WeeklyShowcaseTo: s.database.WeeklyShowcaseTo, WeeklyShowcaseSavedAt: s.database.WeeklyShowcaseSavedAt, TransmissionMOTDs: append([]TransmissionMOTD(nil), s.database.TransmissionMOTDs...), ScrollLaboratory: s.database.ScrollLaboratory,
 	}
 	if s.database.ListeningPublished != nil {
@@ -495,6 +504,12 @@ func (s *Store) RestoreContent(content ContentExport) error {
 		s.database.WeeklyShowcaseSavedAt = content.WeeklyShowcaseSavedAt
 		s.database.TransmissionMOTDs = append([]TransmissionMOTD(nil), content.TransmissionMOTDs...)
 		s.database.ScrollLaboratory = content.ScrollLaboratory
+	}
+	if content.Version >= 6 {
+		s.database.HouseNodeSettings = append([]HouseNodeSetting(nil), content.HouseNodeSettings...)
+		s.database.HouseEdgeSettings = append([]HouseEdgeSetting(nil), content.HouseEdgeSettings...)
+		s.database.HouseOrbitGlobals = normalizeHouseOrbitGlobals(content.HouseOrbitGlobals)
+		s.database.HouseOrbitSettings = append([]HouseOrbitSetting(nil), content.HouseOrbitSettings...)
 	}
 	if len(s.database.Users) > 0 && strings.TrimSpace(content.OwnerAvatarPath) != "" {
 		s.database.Users[0].AvatarPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(content.OwnerAvatarPath), "/"))

@@ -995,6 +995,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, user stor
 		return
 	}
 	s.removeUnusedUploads(removedImagePaths(existing.AllStoredPaths(), updated.AllStoredPaths()))
+	s.reconcilePublicHouseOrbitSettings()
 	s.audit(user, "update", "project", strconv.FormatInt(updated.ID, 10), map[string]any{"route": updated.Public().LinkURL, "status": updated.Status})
 	writeJSON(w, http.StatusOK, map[string]any{"message": "project updated", "project": updated.Public()})
 }
@@ -1010,6 +1011,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, user stor
 		return
 	}
 	s.removeUnusedUploads(deleted.AllStoredPaths())
+	s.reconcilePublicHouseOrbitSettings()
 	s.audit(user, "delete", "project", strconv.FormatInt(deleted.ID, 10), map[string]any{"title": deleted.Title})
 	writeJSON(w, http.StatusOK, map[string]string{"message": "project deleted"})
 }

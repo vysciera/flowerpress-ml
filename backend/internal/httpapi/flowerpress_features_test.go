@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"neworigami/internal/store"
 )
 
 func TestArtifactHouseTopology(t *testing.T) {
@@ -335,5 +337,122 @@ func TestHouseNodeSettingsAndAssociationVisibility(t *testing.T) {
 		if edge.ID == edgeID {
 			t.Fatalf("hidden association leaked publicly: %#v", edge)
 		}
+	}
+}
+
+func TestHouseBinarySystemIsDestroyedWhenMemberLeavesPublicTopology(t *testing.T) {
+	server, ownerClient, csrf := newTestServer(t)
+	defer server.Close()
+	registerTestUser(t, server, ownerClient, csrf)
+
+	createArtifact := func(title, slug string) store.PublicProject {
+		t.Helper()
+		body, kind := multipartBody(t, map[string][]string{
+			"title": {title}, "slug": {slug}, "type": {"Artifact"}, "status": {"Published"}, "artifact_subtype": {"image"},
+		}, []multipartTestFile{{Field: "images", Filename: slug + ".png", Contents: tinyPNG()}})
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+		req.Header.Set("Content-Type", kind)
+		req.Header.Set("X-CSRF-Token", csrf)
+		res, err := ownerClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusCreated {
+			t.Fatalf("create artifact %q = %d", title, res.StatusCode)
+		}
+		var payload struct {
+			Project store.PublicProject `json:"project"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Project
+	}
+
+	left := createArtifact("Left member", "left-member")
+	right := createArtifact("Right member", "right-member")
+	leftID := fmt.Sprintf("project:%d", left.ID)
+	rightID := fmt.Sprintf("project:%d", right.ID)
+	binaryOrbit := func(nodeID, companionID string) store.HouseOrbitSetting {
+		return store.HouseOrbitSetting{
+			NodeID: nodeID, Mode: "binary", CompanionID: companionID, BinaryName: "temporary pair",
+			Distance: 420, Eccentricity: .2, PeriodSeconds: 90, Direction: 1, PathVisibility: "trail-only",
+			TrailEnabled: true, TrailLength: 18, TrailOpacity: 22, DepthEnabled: true, DepthStrength: 1,
+			SatelliteDepthInfluence: .25, BinaryDistanceA: 36, BinaryDistanceB: 48, BinaryPeriodSeconds: 22,
+		}
+	}
+	staleUpdate := houseSettingsUpdate{
+		OrbitGlobals: store.DefaultHouseOrbitGlobals(),
+		Orbits:       []store.HouseOrbitSetting{binaryOrbit(leftID, rightID), binaryOrbit(rightID, leftID)},
+	}
+	body, _ := json.Marshal(staleUpdate)
+	req, _ := http.NewRequest(http.MethodPut, server.URL+"/api/account/house", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := ownerClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		defer res.Body.Close()
+		t.Fatalf("create binary system = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	existingImages, _ := json.Marshal([]map[string]string{{
+		"url": right.Images[0].URL, "title": right.Images[0].Title, "description": right.Images[0].Description, "date": right.Images[0].Date,
+	}})
+	updateBody, updateKind := multipartBody(t, map[string][]string{
+		"slug": {right.Slug}, "title": {right.Title}, "type": {"Artifact"}, "status": {"Archived"}, "artifact_subtype": {"image"},
+		"existing_images": {string(existingImages)}, "new_image_metadata": {"[]"},
+	}, nil)
+	req, _ = http.NewRequest(http.MethodPut, server.URL+"/api"+right.LinkURL, updateBody)
+	req.Header.Set("Content-Type", updateKind)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = ownerClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		defer res.Body.Close()
+		t.Fatalf("archive binary member = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	res, err = ownerClient.Get(server.URL + "/api/account/house")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		defer res.Body.Close()
+		t.Fatalf("load house after archive = %d", res.StatusCode)
+	}
+	var house topologyResponse
+	if err := json.NewDecoder(res.Body).Decode(&house); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(house.OrbitSettings) != 1 {
+		t.Fatalf("orbit settings after archive = %#v", house.OrbitSettings)
+	}
+	if house.OrbitSettings[0].NodeID != leftID || house.OrbitSettings[0].Mode != "single" || house.OrbitSettings[0].CompanionID != "" || house.OrbitSettings[0].BinaryName != "" {
+		t.Fatalf("surviving artifact orbit = %#v", house.OrbitSettings[0])
+	}
+
+	// A dashboard that still holds the pre-archive binary payload must also be
+	// accepted. The server discards the vanished member and saves the survivor
+	// as an independent orbit instead of returning 422.
+	body, _ = json.Marshal(staleUpdate)
+	req, _ = http.NewRequest(http.MethodPut, server.URL+"/api/account/house", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = ownerClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("stale orbital update after archive = %d; want 200", res.StatusCode)
 	}
 }

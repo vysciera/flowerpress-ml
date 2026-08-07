@@ -278,6 +278,7 @@ func (s *Server) bulkProjects(w http.ResponseWriter, r *http.Request, user store
 			s.removeUnusedUploads(removed.AllStoredPaths())
 			deleted++
 		}
+		s.reconcilePublicHouseOrbitSettings()
 		s.audit(user, "bulk-delete", "projects", "", map[string]any{"ids": input.IDs, "deleted": deleted})
 		writeJSON(w, http.StatusOK, map[string]any{"message": "projects deleted", "deleted": deleted, "projects": []store.PublicProject{}})
 		return
@@ -292,6 +293,7 @@ func (s *Server) bulkProjects(w http.ResponseWriter, r *http.Request, user store
 	for _, project := range projects {
 		out = append(out, project.Public())
 	}
+	s.reconcilePublicHouseOrbitSettings()
 	s.audit(user, "bulk-update", "projects", "", map[string]any{"ids": input.IDs, "status": input.Status, "group": input.Group})
 	writeJSON(w, http.StatusOK, map[string]any{"message": "projects updated", "projects": out, "deleted": 0})
 }

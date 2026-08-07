@@ -31,6 +31,7 @@ type topologyNode struct {
 	DefaultLabel              string `json:"default_label,omitempty"`
 	DefaultDescription        string `json:"default_description,omitempty"`
 	DefaultDate               string `json:"default_date,omitempty"`
+	LabelOverridden           bool   `json:"label_overridden"`
 	ShowImmediateAssociations bool   `json:"show_immediate_associations"`
 }
 
@@ -44,14 +45,18 @@ type topologyEdge struct {
 }
 
 type topologyResponse struct {
-	Nodes []topologyNode `json:"nodes"`
-	Edges []topologyEdge `json:"edges"`
-	Stats map[string]int `json:"stats"`
+	Nodes         []topologyNode                 `json:"nodes"`
+	Edges         []topologyEdge                 `json:"edges"`
+	Stats         map[string]int                 `json:"stats"`
+	OrbitGlobals  store.HouseOrbitGlobalSettings `json:"orbit_globals,omitempty"`
+	OrbitSettings []store.HouseOrbitSetting      `json:"orbit_settings,omitempty"`
 }
 
 type houseSettingsUpdate struct {
-	Node  store.HouseNodeSetting   `json:"node"`
-	Edges []store.HouseEdgeSetting `json:"edges"`
+	Node         *store.HouseNodeSetting        `json:"node"`
+	Edges        []store.HouseEdgeSetting       `json:"edges"`
+	OrbitGlobals store.HouseOrbitGlobalSettings `json:"orbit_globals"`
+	Orbits       []store.HouseOrbitSetting      `json:"orbits"`
 }
 
 var (
@@ -81,6 +86,37 @@ func topologyEdgeID(source, target, kind string) string {
 	return source + "|" + target + "|" + kind
 }
 
+func (s *Server) publicHouseOrbitNodeIDs() map[string]bool {
+	valid := map[string]bool{}
+	for _, project := range s.store.Projects(false) {
+		public := project.PublishedCopy().Public()
+		if public.Type != store.ProjectTypeArtifact {
+			continue
+		}
+		projectNodeID := "project:" + strconv.FormatInt(public.ID, 10)
+		valid[projectNodeID] = true
+		if public.PasswordProtected {
+			continue
+		}
+		for _, image := range public.Images {
+			valid[fmt.Sprintf("artifact-media:%d:%s", public.ID, image.ID)] = true
+		}
+		for _, asset := range public.Assets {
+			if asset.DisplayMode == store.AssetDisplayHidden {
+				continue
+			}
+			valid[fmt.Sprintf("asset:%d:%s", public.ID, asset.ID)] = true
+		}
+	}
+	return valid
+}
+
+func (s *Server) reconcilePublicHouseOrbitSettings() {
+	if _, err := s.store.ReconcileHouseOrbitSettings(s.publicHouseOrbitNodeIDs()); err != nil {
+		s.config.Logger.Warn("reconcile house orbit settings", "error", err)
+	}
+}
+
 func (s *Server) houseTopology(w http.ResponseWriter, _ *http.Request) {
 	response := s.buildHouseTopology(false, false)
 	w.Header().Set("Cache-Control", "public, max-age=60")
@@ -93,7 +129,7 @@ func (s *Server) houseTopologyAdmin(w http.ResponseWriter, _ *http.Request, _ st
 }
 
 func (s *Server) updateHouseTopology(w http.ResponseWriter, r *http.Request, user store.User) {
-	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	var input houseSettingsUpdate
@@ -102,33 +138,87 @@ func (s *Server) updateHouseTopology(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 	current := s.buildHouseTopology(true, true)
-	nodeExists := false
 	validEdges := make(map[string]topologyEdge, len(current.Edges))
-	for _, node := range current.Nodes {
-		if node.ID == strings.TrimSpace(input.Node.NodeID) {
-			nodeExists = true
-			break
-		}
-	}
+	validNodes := make(map[string]topologyNode, len(current.Nodes))
 	for _, edge := range current.Edges {
 		validEdges[edge.ID] = edge
 	}
-	if !nodeExists {
-		writeError(w, http.StatusNotFound, "house node not found")
-		return
+	validOrbitNodeIDs := make(map[string]bool, len(current.Nodes))
+	for _, node := range current.Nodes {
+		validNodes[node.ID] = node
+		if node.Kind == "artifact" || node.HostID != "" {
+			validOrbitNodeIDs[node.ID] = true
+		}
 	}
-	for _, preference := range input.Edges {
-		edge, exists := validEdges[strings.TrimSpace(preference.EdgeID)]
-		if !exists || (edge.Source != input.Node.NodeID && edge.Target != input.Node.NodeID) {
-			writeError(w, http.StatusUnprocessableEntity, "house association is invalid")
+	input.Orbits = store.ReconciledHouseOrbitSettings(input.Orbits, validOrbitNodeIDs)
+
+	if input.Node != nil {
+		input.Node.NodeID = strings.TrimSpace(input.Node.NodeID)
+		if _, exists := validNodes[input.Node.NodeID]; !exists {
+			writeError(w, http.StatusNotFound, "house node not found")
+			return
+		}
+		for _, preference := range input.Edges {
+			edge, exists := validEdges[strings.TrimSpace(preference.EdgeID)]
+			if !exists || (edge.Source != input.Node.NodeID && edge.Target != input.Node.NodeID) {
+				writeError(w, http.StatusUnprocessableEntity, "house association is invalid")
+				return
+			}
+		}
+	}
+
+	orbitsByNode := make(map[string]store.HouseOrbitSetting, len(input.Orbits))
+	for _, orbit := range input.Orbits {
+		node, exists := validNodes[strings.TrimSpace(orbit.NodeID)]
+		if !exists {
+			writeError(w, http.StatusUnprocessableEntity, "house orbit node is invalid")
+			return
+		}
+		if node.Kind != "artifact" && node.HostID == "" {
+			writeError(w, http.StatusUnprocessableEntity, "house orbit node must be an artifact or artifact satellite")
+			return
+		}
+		if strings.TrimSpace(orbit.CompanionID) != "" {
+			companion, ok := validNodes[strings.TrimSpace(orbit.CompanionID)]
+			if !ok || companion.Kind != "artifact" || node.Kind != "artifact" || companion.ID == node.ID {
+				writeError(w, http.StatusUnprocessableEntity, "house binary companion is invalid")
+				return
+			}
+		}
+		orbitsByNode[orbit.NodeID] = orbit
+	}
+	for _, orbit := range input.Orbits {
+		if orbit.Mode != "binary" {
+			continue
+		}
+		companion, exists := orbitsByNode[orbit.CompanionID]
+		if !exists || companion.Mode != "binary" || companion.CompanionID != orbit.NodeID {
+			writeError(w, http.StatusUnprocessableEntity, "binary house orbit must be mirrored on both artifacts")
+			return
+		}
+		if strings.TrimSpace(companion.BinaryName) != strings.TrimSpace(orbit.BinaryName) {
+			writeError(w, http.StatusUnprocessableEntity, "binary house orbit name must match on both artifacts")
 			return
 		}
 	}
-	if err := s.store.SaveHouseSettings(input.Node, input.Edges); err != nil {
+
+	if input.Node != nil {
+		if err := s.store.SaveHouseSettings(*input.Node, input.Edges); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+	}
+	if err := s.store.SaveHouseOrbitSettings(input.OrbitGlobals, input.Orbits); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	s.audit(user, "update", "house-node", input.Node.NodeID, map[string]any{"associations": len(input.Edges)})
+	metadata := map[string]any{"orbits": len(input.Orbits)}
+	resourceID := "global"
+	if input.Node != nil {
+		resourceID = input.Node.NodeID
+		metadata["associations"] = len(input.Edges)
+	}
+	s.audit(user, "update", "house", resourceID, metadata)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, s.buildHouseTopology(true, true))
 }
@@ -348,8 +438,9 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 			node.DefaultDate = node.Date
 		}
 		if setting, ok := nodeSettingsByID[id]; ok {
-			if setting.Label != "" {
+			if setting.OverrideLabel && setting.Label != "" {
 				node.Label = setting.Label
+				node.LabelOverridden = true
 			}
 			if setting.Description != "" {
 				node.Description = setting.Description
@@ -363,7 +454,18 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 		nodes[id] = node
 	}
 
-	response := topologyResponse{Nodes: make([]topologyNode, 0, len(nodes)), Edges: make([]topologyEdge, 0, len(edges)), Stats: map[string]int{}}
+	validOrbitNodeIDs := make(map[string]bool, len(nodes))
+	for id, node := range nodes {
+		if node.Kind == "artifact" || node.HostID != "" {
+			validOrbitNodeIDs[id] = true
+		}
+	}
+	if _, err := s.store.ReconcileHouseOrbitSettings(validOrbitNodeIDs); err != nil {
+		s.config.Logger.Warn("reconcile house orbit settings", "error", err)
+	}
+	orbitGlobals, orbitSettings := s.store.HouseOrbitSettings()
+	orbitSettings = store.ReconciledHouseOrbitSettings(orbitSettings, validOrbitNodeIDs)
+	response := topologyResponse{Nodes: make([]topologyNode, 0, len(nodes)), Edges: make([]topologyEdge, 0, len(edges)), Stats: map[string]int{}, OrbitGlobals: orbitGlobals, OrbitSettings: append([]store.HouseOrbitSetting(nil), orbitSettings...)}
 	for _, node := range nodes {
 		response.Nodes = append(response.Nodes, node)
 		response.Stats[node.Kind]++

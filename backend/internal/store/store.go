@@ -752,6 +752,8 @@ type database struct {
 	SiteSettings               SiteSettings             `json:"site_settings,omitempty"`
 	HouseNodeSettings          []HouseNodeSetting       `json:"house_node_settings,omitempty"`
 	HouseEdgeSettings          []HouseEdgeSetting       `json:"house_edge_settings,omitempty"`
+	HouseOrbitGlobals          HouseOrbitGlobalSettings `json:"house_orbit_globals,omitempty"`
+	HouseOrbitSettings         []HouseOrbitSetting      `json:"house_orbit_settings,omitempty"`
 	LastFMSettings             LastFMSettings           `json:"lastfm_settings,omitempty"`
 	ListeningPublished         *ListeningPublication    `json:"listening_published,omitempty"`
 	ListeningVisible           bool                     `json:"listening_visible,omitempty"`

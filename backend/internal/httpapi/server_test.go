@@ -1587,14 +1587,31 @@ func TestAccountExportIsZIPAttachment(t *testing.T) {
 		t.Fatalf("export is not a valid ZIP: %v", err)
 	}
 	found := false
+	var manifest store.ContentExport
 	for _, file := range archive.File {
-		if file.Name == "content.json" {
-			found = true
-			break
+		if file.Name != "content.json" {
+			continue
 		}
+		found = true
+		reader, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewDecoder(reader).Decode(&manifest); err != nil {
+			_ = reader.Close()
+			t.Fatal(err)
+		}
+		_ = reader.Close()
+		break
 	}
 	if !found {
 		t.Fatal("export ZIP is missing content.json")
+	}
+	if manifest.Version != 6 {
+		t.Fatalf("export manifest version = %d, want 6", manifest.Version)
+	}
+	if !manifest.HouseOrbitGlobals.Initialized {
+		t.Fatal("export manifest is missing House orbital defaults")
 	}
 }
 
