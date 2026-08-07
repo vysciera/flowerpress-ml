@@ -68,3 +68,61 @@ The default public favicon remains available even when the owner does not upload
 - Made the scrolling field and fixed Last.fm anchor invert independently on hover.
 - Reordered the transmissions workspace so diagnostics, public mode, weekly showcase, and MOTDs precede recent scrobbles.
 - Added an accessible collapse/expand control for populated recent-scrobble results.
+
+## Final interface wrap-up
+
+- Removed House graph zoom controls and wheel zoom; panning and reset-position remain.
+- Replaced the exhibition information symbol with a half-filled square mark.
+- Enlarged Artifact hosts to twice the visual size of their satellites and assigned satellites distinct elliptical orbital radii and speeds.
+- Streamlined project create/edit setup into a full-width type/view section followed by publication and routing sections.
+- Moved Artifact subtype selection directly below the project-type selector.
+- Removed implicit label nesting around Markdown editors so editor interaction no longer activates the heading toolbar button.
+- Centered Artifact audio controls, placed volume on its own row, and omitted empty Artifact description boxes.
+
+## Final media-library cleanup
+
+- Limited Current Images inversion to its header.
+- Tightened spacing between project editor sections.
+- Moved Relationships beneath Private Review Links.
+- Added reusable project-file selection with format filtering.
+- Removed the global uploading/saving overlay and project-save flash.
+- Added the dashboard `houses` statistic for whole-word occurrences in authored site content.
+
+## House orbital systems and dashboard refinement
+
+- Replaced the inline House editor with a draggable floating dashboard divided into global orbit, artifact orbit, satellite orbit, binary-system, and node-card boards.
+- Added live orbital previews with explicit save/discard behavior.
+- Added global artifact and satellite defaults, a reset-all-to-global action, motion scale down to 0.1x, pause, reduced-motion override, trail controls, and depth/occlusion controls.
+- Added per-artifact and per-satellite orbital editors with exact object selection, presets, elliptical path controls, trails, and depth.
+- Added explicit binary-system creation/removal and a dedicated binary configuration board with independent member distances from the barycenter.
+- Binary-system satellites now orbit the shared system barycenter rather than each artifact independently.
+- Added synthetic binary-system nodes and draggable system cards containing both artifact cards and the combined satellite roster.
+- Reworked full orbit paths as unfilled dotted circumference segments and split paths/trails into foreground/background rendering layers.
+- Added draggable House node cards and retained button-only `[+]` / `[-]` magnification without scroll-wheel zoom.
+- Artifact association headings now read `satellites`.
+- House title overrides are explicit; otherwise project-title changes continue to flow into House nodes and cards.
+
+## House graph/dashboard separation and nested satellite controls
+
+- Split House into `HouseView.vue`, `HouseGraph.vue`, and `HouseDashboard.vue`.
+- Isolated the graph's `requestAnimationFrame` clock from dashboard controls so animation no longer pauses while editing native form controls.
+- Nested satellite orbit editors under single-Artifact and binary-system boards.
+- Added named binary systems and persisted names on mirrored member settings.
+- Added horizontal and vertical satellite barycenter offsets for both single-Artifact and binary-system satellites.
+- Removed global path visibility; path visibility is authored per system or satellite.
+
+## House smooth depth and barycenter controls
+
+- Replaced threshold-based foreground/background switching with continuous depth appearance and a crossfade between rear and front rendering layers.
+- Applied the same smooth depth treatment to Artifacts, satellites, binary-system markers, complete orbital paths, and trail segments.
+- Added horizontal and vertical barycenter offsets to single Artifact orbits and binary-system outer orbits.
+- Added binary inner eccentricity so both Artifact members can follow circular or elliptical paths around their shared barycenter.
+- Extended House orbital persistence and tests for the new geometry fields.
+
+## House archive portability
+
+- Site archive manifests now use content-export version 6.
+- Account and server-local site archives include House node-card overrides, hidden association preferences, global orbital defaults, per-Artifact and per-satellite orbital configurations, named binary systems, barycenter offsets, and binary inner eccentricity.
+- Restoring a version-6 archive replaces the destination House configuration with the exported configuration.
+- Version-5 and older archives remain compatible and leave any destination House configuration unchanged because those archive formats did not contain House settings.
+- Added store-level export/restore round-trip coverage and ZIP-manifest version coverage.

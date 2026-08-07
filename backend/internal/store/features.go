@@ -37,6 +37,10 @@ type MediaAsset struct {
 	SHA256           string            `json:"sha256,omitempty"`
 	ColorProfile     string            `json:"color_profile,omitempty"`
 	Derivatives      []ImageDerivative `json:"derivatives,omitempty"`
+	Animated         bool              `json:"animated,omitempty"`
+	FrameCount       int               `json:"frame_count,omitempty"`
+	DurationMS       int               `json:"duration_ms,omitempty"`
+	PosterPath       string            `json:"poster_path,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
@@ -58,6 +62,10 @@ type PublicMediaAsset struct {
 	SrcSet           string            `json:"srcset,omitempty"`
 	UsageCount       int               `json:"usage_count"`
 	ProjectIDs       []int64           `json:"project_ids,omitempty"`
+	Animated         bool              `json:"animated,omitempty"`
+	FrameCount       int               `json:"frame_count,omitempty"`
+	DurationMS       int               `json:"duration_ms,omitempty"`
+	PosterURL        string            `json:"poster_url,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
@@ -72,6 +80,10 @@ type ContentExport struct {
 	Exhibitions           []Exhibition             `json:"exhibitions,omitempty"`
 	AuditLog              []AuditEntry             `json:"audit_log,omitempty"`
 	SiteSettings          SiteSettings             `json:"site_settings,omitempty"`
+	HouseNodeSettings     []HouseNodeSetting       `json:"house_node_settings,omitempty"`
+	HouseEdgeSettings     []HouseEdgeSetting       `json:"house_edge_settings,omitempty"`
+	HouseOrbitGlobals     HouseOrbitGlobalSettings `json:"house_orbit_globals,omitempty"`
+	HouseOrbitSettings    []HouseOrbitSetting      `json:"house_orbit_settings,omitempty"`
 	LastFMSettings        LastFMSettings           `json:"lastfm_settings,omitempty"`
 	ListeningPublished    *ListeningPublication    `json:"listening_published,omitempty"`
 	ListeningVisible      bool                     `json:"listening_visible,omitempty"`
@@ -314,6 +326,10 @@ func (s *Store) ensureMediaAssetsLocked() bool {
 			asset.SHA256 = image.SHA256
 			asset.ColorProfile = image.ColorProfile
 			asset.Derivatives = append([]ImageDerivative(nil), image.Derivatives...)
+			asset.Animated = image.Animated
+			asset.FrameCount = image.FrameCount
+			asset.DurationMS = image.DurationMS
+			asset.PosterPath = image.PosterPath
 		}
 		s.database.NextMediaID++
 		s.database.MediaAssets = append(s.database.MediaAssets, asset)
@@ -381,7 +397,8 @@ func (asset MediaAsset) Public() PublicMediaAsset {
 		ID: asset.ID, Path: asset.Path, URL: publicUploadURL(asset.Path), OriginalName: asset.OriginalName,
 		Title: asset.Title, AltText: asset.AltText, Width: asset.Width, Height: asset.Height, SizeBytes: asset.SizeBytes,
 		ProcessingStatus: status, SHA256: asset.SHA256, ColorProfile: asset.ColorProfile,
-		Sources: sources, SrcSet: srcset, CreatedAt: asset.CreatedAt, UpdatedAt: asset.UpdatedAt,
+		Sources: sources, SrcSet: srcset, Animated: asset.Animated, FrameCount: asset.FrameCount,
+		DurationMS: asset.DurationMS, PosterURL: publicUploadURL(asset.PosterPath), CreatedAt: asset.CreatedAt, UpdatedAt: asset.UpdatedAt,
 	}
 }
 
@@ -434,11 +451,16 @@ func (s *Store) ContentExport() ContentExport {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	export := ContentExport{
-		Version: 5, ExportedAt: time.Now().UTC(), Projects: append([]Project(nil), s.database.Projects...),
+		Version: 6, ExportedAt: time.Now().UTC(), Projects: append([]Project(nil), s.database.Projects...),
 		About: s.database.About, MediaAssets: append([]MediaAsset(nil), s.database.MediaAssets...),
 		Exhibitions: append([]Exhibition(nil), s.database.Exhibitions...), AuditLog: append([]AuditEntry(nil), s.database.AuditLog...),
-		SiteSettings: s.database.SiteSettings, LastFMSettings: s.database.LastFMSettings,
-		ListeningVisible: s.database.ListeningVisible, ListeningHistory: append([]ListeningPublication(nil), s.database.ListeningHistory...),
+		SiteSettings:       s.database.SiteSettings,
+		HouseNodeSettings:  append([]HouseNodeSetting(nil), s.database.HouseNodeSettings...),
+		HouseEdgeSettings:  append([]HouseEdgeSetting(nil), s.database.HouseEdgeSettings...),
+		HouseOrbitGlobals:  normalizeHouseOrbitGlobals(s.database.HouseOrbitGlobals),
+		HouseOrbitSettings: append([]HouseOrbitSetting(nil), s.database.HouseOrbitSettings...),
+		LastFMSettings:     s.database.LastFMSettings,
+		ListeningVisible:   s.database.ListeningVisible, ListeningHistory: append([]ListeningPublication(nil), s.database.ListeningHistory...),
 		TransmissionMode: s.database.TransmissionMode, WeeklyShowcase: append([]ListeningTrack(nil), s.database.WeeklyShowcase...), WeeklyShowcaseFrom: s.database.WeeklyShowcaseFrom, WeeklyShowcaseTo: s.database.WeeklyShowcaseTo, WeeklyShowcaseSavedAt: s.database.WeeklyShowcaseSavedAt, TransmissionMOTDs: append([]TransmissionMOTD(nil), s.database.TransmissionMOTDs...), ScrollLaboratory: s.database.ScrollLaboratory,
 	}
 	if s.database.ListeningPublished != nil {
@@ -482,6 +504,12 @@ func (s *Store) RestoreContent(content ContentExport) error {
 		s.database.WeeklyShowcaseSavedAt = content.WeeklyShowcaseSavedAt
 		s.database.TransmissionMOTDs = append([]TransmissionMOTD(nil), content.TransmissionMOTDs...)
 		s.database.ScrollLaboratory = content.ScrollLaboratory
+	}
+	if content.Version >= 6 {
+		s.database.HouseNodeSettings = append([]HouseNodeSetting(nil), content.HouseNodeSettings...)
+		s.database.HouseEdgeSettings = append([]HouseEdgeSetting(nil), content.HouseEdgeSettings...)
+		s.database.HouseOrbitGlobals = normalizeHouseOrbitGlobals(content.HouseOrbitGlobals)
+		s.database.HouseOrbitSettings = append([]HouseOrbitSetting(nil), content.HouseOrbitSettings...)
 	}
 	if len(s.database.Users) > 0 && strings.TrimSpace(content.OwnerAvatarPath) != "" {
 		s.database.Users[0].AvatarPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(content.OwnerAvatarPath), "/"))
@@ -572,7 +600,7 @@ func (s *Store) MediaAssetByID(id int64) (MediaAsset, error) {
 	return MediaAsset{}, ErrNotFound
 }
 
-func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, height int, sizeBytes int64, processingStatus, sha256, colorProfile string, derivatives []ImageDerivative) (MediaAsset, error) {
+func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, height int, sizeBytes int64, processingStatus, sha256, colorProfile string, derivatives []ImageDerivative, animated bool, frameCount, durationMS int, posterPath string) (MediaAsset, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for index := range s.database.MediaAssets {
@@ -588,6 +616,10 @@ func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, heig
 		asset.SHA256 = strings.TrimSpace(sha256)
 		asset.ColorProfile = strings.TrimSpace(colorProfile)
 		asset.Derivatives = append([]ImageDerivative(nil), derivatives...)
+		asset.Animated = animated
+		asset.FrameCount = frameCount
+		asset.DurationMS = durationMS
+		asset.PosterPath = strings.TrimPrefix(strings.TrimSpace(posterPath), "/")
 		if asset.ProcessingStatus == "" {
 			asset.ProcessingStatus = "ready"
 		}
@@ -606,6 +638,10 @@ func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, heig
 				image.SHA256 = asset.SHA256
 				image.ColorProfile = asset.ColorProfile
 				image.Derivatives = append([]ImageDerivative(nil), asset.Derivatives...)
+				image.Animated = asset.Animated
+				image.FrameCount = asset.FrameCount
+				image.DurationMS = asset.DurationMS
+				image.PosterPath = asset.PosterPath
 			}
 		}
 		if err := s.saveLocked(); err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -118,6 +119,14 @@ func (s *Store) AuditEntries(limit int) []AuditEntry {
 func (s *Store) ProjectBacklinks(projectID int64) []Project {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	var target Project
+	for _, project := range s.database.Projects {
+		if project.ID == projectID {
+			target = project
+			break
+		}
+	}
+	target.normalize()
 	out := make([]Project, 0)
 	for _, project := range s.database.Projects {
 		if project.ID == projectID {
@@ -127,6 +136,16 @@ func (s *Store) ProjectBacklinks(projectID int64) []Project {
 		if !references {
 			for _, relatedID := range project.RelatedProjectIDs {
 				if relatedID == projectID {
+					references = true
+					break
+				}
+			}
+		}
+		if !references {
+			id := strconv.FormatInt(projectID, 10)
+			text := strings.ToLower(project.Description + "\n" + project.Text)
+			for _, marker := range []string{"[[project:" + id, "](/project-id/" + id, "[[project:" + strings.ToLower(target.ResourceKey()), "[[project:" + strings.ToLower(target.ResourceName), "[[project:" + strings.ToLower(target.Slug), "](/projects/" + strings.ToLower(target.ResourceKey())} {
+				if marker != "[[project:" && marker != "](/projects/" && strings.Contains(text, marker) {
 					references = true
 					break
 				}

@@ -129,6 +129,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', keydown); document
             <div v-if="current.size_bytes"><dt>file size</dt><dd>{{ humanBytes(current.size_bytes) }}</dd></div>
             <div v-if="current.color_profile"><dt>colour profile</dt><dd>{{ current.color_profile }}</dd></div>
             <div v-if="current.processing_status"><dt>processing</dt><dd>{{ current.processing_status }}</dd></div>
+            <div v-if="current.animated"><dt>animation</dt><dd>{{ current.frame_count || 'multiple' }} frames<template v-if="current.duration_ms"> · {{ (current.duration_ms / 1000).toFixed(1) }}s</template></dd></div>
             <div v-if="current.captured_at"><dt>captured</dt><dd>{{ current.captured_at }}</dd></div>
             <div v-if="current.camera"><dt>camera</dt><dd>{{ current.camera }}</dd></div>
             <div v-if="current.lens"><dt>lens</dt><dd>{{ current.lens }}</dd></div>

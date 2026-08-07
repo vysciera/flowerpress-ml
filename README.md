@@ -80,13 +80,13 @@ The application is designed for one active process and individual use. It does n
 
 ## Core functionality
 
-Projects support generated resource names, optional custom slugs, permanent URL aliases, draft/published/unlisted/scheduled/archived states, password protection, expiring review links, revisions, published-version locking, backlinks, groups, exhibitions, and several collection presentation modes. Images support titles, dates, descriptions, alt text, focal points, responsive derivatives, deduplication, EXIF controls, contact sheets, deep links, numeric/drag sequencing, and fit/actual/inspect lightbox modes.
+Projects support Article, Collection, and Artifact structures; generated resource names; optional custom slugs; permanent URL aliases; draft/published/unlisted/scheduled/archived states; password protection; expiring review links; revisions; published-version locking; optional public backlinks; groups; exhibitions; and several collection presentation modes. Drafts may be saved without a description or body. Descriptions remain optional when publishing, while Articles and Collections require body content and Artifacts require at least one media object. Project and About text use a shared Markdown editor with headings, lists, tables, blockquotes, fenced code, task lists, footnotes, underline syntax, stable internal project references, alignment blocks, previews, and article page breaks. Article reading mode is selected by the author. Images support titles, dates, descriptions, alt text, focal points, responsive derivatives, deduplication, opt-in embedded capture dates, contact sheets, deep links, numeric/drag sequencing, and fit/actual/inspect lightbox modes.
 
 Projects can also host protected assets. ZIP and ODT files remain download-only; PDF files open in an authorization-gated viewer; TXT files can be shown inline or in a viewer; MP3, WAV, and FLAC files use a native in-browser audio player. Originals are preserved, WAV/FLAC uploads receive bounded MP3 playback derivatives, byte-range requests enable seeking, and every asset inherits the project’s publication, password, and review-link rules.
 
 The metadata panel appears as a dismissible overlay above the lightbox image. Fit and inspect modes keep images centered. Adjacent images are preloaded.
 
-The garden retains `ꕥ`, `𖧷`, and `𖤓` as its three visible origin symbols. Seeds are reproducible; environmental traits, lineages, seasons, specimen states, annotations, and pressed notebook specimens add variation. Natural growth remains a five-second tick; manual pause/advance controls are not exposed.
+The garden retains its earlier browser-local presentation and the visible origin symbols `ꕥ`, `𖧷`, and `𖤓`. Seeds are reproducible; environmental traits, lineages, seasons, specimen states, annotations, and pressed notebook specimens add variation. Natural growth remains a five-second tick; manual pause/advance controls are not exposed.
 
 The account workspace includes media management, bulk editing, a featured archive arrangement, archive-wide health/repair, deployment status, immutable manifests, static-site export, verified restore rehearsal, and an audit log.
 
@@ -94,19 +94,41 @@ The account workspace includes media management, bulk editing, a featured archiv
 
 Application state is stored transactionally in SQLite using WAL mode, foreign keys, full synchronous writes, and a busy timeout. A legacy `data/database.json` is imported once when no SQLite database exists, then renamed to `database.json.migrated`.
 
-Uploaded originals remain under `data/uploads`. ImageMagick generates bounded 640, 1280, and 1920 pixel derivatives when available. FFmpeg generates browser playback copies for WAV and FLAC audio, while `pdfinfo` records PDF page counts. Uploads are signature-checked, size-limited, randomly named, deduplicated by SHA-256, and constrained by a total archive quota. ODT files are retained unchanged and are never converted or unpacked for display.
+Uploaded originals remain under `data/uploads`. Animated GIF originals retain every frame, receive animation metadata and a static PNG poster, and use animation-preserving derivatives when ImageMagick is available. ImageMagick generates bounded 640, 1280, and 1920 pixel derivatives when available. FFmpeg generates browser playback copies for WAV and FLAC audio, while `pdfinfo` records PDF page counts. Uploads are signature-checked, size-limited, randomly named, deduplicated by SHA-256, and constrained by a total archive quota. ODT files are retained unchanged and are never converted or unpacked for display.
 
 ## Public routes
 
-- `/projects` — archive
+- `/projects` — visual archive
 - `/projects/:key` — canonical resource, custom slug, or permanent historical alias
 - `/exhibitions` and `/exhibitions/:slug`
 - `/about/`
-- `/flowers/`
+- `/flowers/` — browser-local deterministic garden
 - `/login`, `/register`, `/reset-password`
 - `/account` and owner administration routes
 
 `/archive` remains a compatibility redirect to `/projects`; the header label is aesthetic only.
+
+The `/house` route is the archive's visual relationship map. Every rendered instance of the word `house` is styled in baby blue, underlined, and linked to this route; it is otherwise absent from the standard navigation. A central Flowerpress node connects the ordinary public graph, while Artifact nodes and their media move on independent elliptical orbits. The route uses `noindex`, and protected project contents are excluded. The owner can edit the Flowerpress node description and date in site settings and use a House-only node-card dashboard to override card information, add comments, hide the immediate-associations section without changing the graph, and hide selected graph associations. `/internal-topology` remains only as a compatibility redirect.
+
+## Flowerpress Markdown extensions
+
+In addition to the supported CommonMark-style and selected GFM syntax, Flowerpress provides underline syntax, stable archive references, and authored layout directives:
+
+```markdown
+++underlined text++
+
+[[project:42|link label]]
+[[project:current-resource-key|link label]]
+[[image:project-image-id|image label]]
+
+::: align-center
+A centered paragraph or block.
+:::
+
+::: pagebreak
+```
+
+Numeric project references resolve through `/project-id/:id`, so changing a public slug does not break the link. Article page breaks create stable `?page=N` reading routes when the author selects Paged mode. Continuous mode renders one document without exposing a visitor-side mode switch. Printing always renders the complete article.
 
 ## Operations
 
@@ -133,7 +155,7 @@ Snapshots contain a live SQLite backup, original uploads, and a SHA-256 manifest
 
 ## Archive workstation additions
 
-The owner interface includes collection sequence review and undo, an expanded contact-sheet workstation, audio waveform playback, isolated restore rehearsal, a deployment-readiness report, seed-notebook lineage, and read-only garden snapshots. First-run setup configures the sole owner, recovery key, site title, optional avatar, and environment checks.
+The owner interface includes collection sequence review and undo, an expanded contact-sheet workstation, audio waveform playback, isolated restore rehearsal, a deployment-readiness report, seed-notebook lineage, and read-only garden snapshots. Artifact editing begins with an explicit `image`, `audio`, or `file` subtype and exposes only the relevant media controls. It supports up to three image subjects or one protected audio/file asset, never both at once. Diptychs can be side by side or stacked, triptychs use three vertical panels, image information can be omitted from the public Artifact surface while remaining available in the lightbox, and a dedicated thumbnail can act as an audio cover or file icon with favicon fallback. First-run setup configures the sole owner, recovery key, site title, optional avatar, and environment checks.
 
 ## Local recovery point
 

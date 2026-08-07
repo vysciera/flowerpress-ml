@@ -190,6 +190,7 @@ function handleVisibilityChange() {
   restartTimers()
 }
 
+
 onMounted(() => {
   refreshShell()
   window.addEventListener('listening-updated', refreshListening)
@@ -206,7 +207,7 @@ watch(() => laboratory.value.motion, restartTimers)
 </script>
 
 <template>
-  <div class="site desktop-site" :class="{ 'site--owner': session.authenticated }">
+  <div class="site desktop-site" :class="{ 'site--owner': session.authenticated, 'site--house': route.path === '/house' }">
     <a class="skip-link" href="#main-content">skip to main content</a>
     <header class="site-header">
       <a class="site-name" href="/projects" @click="routeClick($event, '/projects')">flowerpress</a>

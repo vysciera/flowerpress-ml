@@ -35,6 +35,17 @@ type projectAssetInput struct {
 	DownloadEnabled bool   `json:"download_enabled"`
 }
 
+type reusedProjectAssetInput struct {
+	ProjectID       int64  `json:"project_id"`
+	AssetID         string `json:"asset_id"`
+	Title           string `json:"title,omitempty"`
+	Date            string `json:"date,omitempty"`
+	Description     string `json:"description,omitempty"`
+	Creator         string `json:"creator,omitempty"`
+	DisplayMode     string `json:"display_mode,omitempty"`
+	DownloadEnabled bool   `json:"download_enabled"`
+}
+
 func cleanAssetInput(input projectAssetInput) (store.ProjectAsset, error) {
 	if len(input.Title) > 240 || len(input.Date) > 120 || len(input.Description) > 10000 || len(input.Creator) > 240 {
 		return store.ProjectAsset{}, errors.New("an asset field is too long")
@@ -82,6 +93,50 @@ func retainedProjectAssets(form *multipart.Form, existing []store.ProjectAsset) 
 		old.Normalize()
 		out = append(out, old)
 		seen[old.ID] = true
+	}
+	return out, nil
+}
+
+func (s *Server) reusedProjectAssets(form *multipart.Form) ([]store.ProjectAsset, error) {
+	values := form.Value["library_assets"]
+	if len(values) == 0 || strings.TrimSpace(values[len(values)-1]) == "" {
+		return nil, nil
+	}
+	var inputs []reusedProjectAssetInput
+	if err := json.Unmarshal([]byte(values[len(values)-1]), &inputs); err != nil {
+		return nil, errors.New("existing media file data is invalid")
+	}
+	out := make([]store.ProjectAsset, 0, len(inputs))
+	seen := map[string]bool{}
+	now := time.Now().UTC()
+	for _, input := range inputs {
+		key := strconv.FormatInt(input.ProjectID, 10) + ":" + strings.TrimSpace(input.AssetID)
+		if input.ProjectID < 1 || strings.TrimSpace(input.AssetID) == "" || seen[key] {
+			continue
+		}
+		source, err := s.store.ProjectAssetByID(input.ProjectID, strings.TrimSpace(input.AssetID))
+		if err != nil {
+			return nil, errors.New("one or more selected media files are unavailable")
+		}
+		meta, err := cleanAssetInput(projectAssetInput{Title: input.Title, Date: input.Date, Description: input.Description, Creator: input.Creator, DisplayMode: input.DisplayMode, DownloadEnabled: input.DownloadEnabled})
+		if err != nil {
+			return nil, err
+		}
+		asset := source
+		asset.ID = strings.ToLower(randomFilename())
+		asset.Title = meta.Title
+		asset.Date = meta.Date
+		asset.Description = meta.Description
+		asset.Creator = meta.Creator
+		asset.DisplayMode = meta.DisplayMode
+		asset.DownloadEnabled = meta.DownloadEnabled
+		asset.Versions = nil
+		asset.ReplacementFor = ""
+		asset.CreatedAt = now
+		asset.UpdatedAt = now
+		asset.Normalize()
+		out = append(out, asset)
+		seen[key] = true
 	}
 	return out, nil
 }

@@ -169,9 +169,9 @@ func (s *Server) replaceMedia(w http.ResponseWriter, r *http.Request, user store
 		s.internalError(w, err)
 		return
 	}
-	s.removeDerivatives(asset.Derivatives)
+	s.removeProcessedImage(asset.Derivatives, asset.PosterPath)
 	processed := s.processSavedImage(asset.Path)
-	updated, err := s.store.ReplaceMediaAssetFile(id, files[0].Filename, processed.Width, processed.Height, processed.SizeBytes, processed.Status, processed.SHA256, processed.ColorProfile, processed.Derivatives)
+	updated, err := s.store.ReplaceMediaAssetFile(id, files[0].Filename, processed.Width, processed.Height, processed.SizeBytes, processed.Status, processed.SHA256, processed.ColorProfile, processed.Derivatives, processed.Animated, processed.FrameCount, processed.DurationMS, processed.PosterPath)
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -206,7 +206,7 @@ func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request, user store.
 		return
 	}
 	removeUpload(s.config.DataDir, asset.Path)
-	s.removeDerivatives(asset.Derivatives)
+	s.removeProcessedImage(asset.Derivatives, asset.PosterPath)
 	s.audit(user, "delete", "media", strconv.FormatInt(id, 10), map[string]any{"path": asset.Path})
 	writeJSON(w, http.StatusOK, map[string]string{"message": "media deleted"})
 }
@@ -231,8 +231,15 @@ func (s *Server) writeAccountArchive(destination io.Writer) error {
 
 	seen := map[string]struct{}{}
 	paths := []string{content.OwnerAvatarPath, content.About.ImagePath, content.About.DraftImagePath, "site/favicon.ico"}
-	for _, asset := range s.store.MediaAssets() {
-		paths = append(paths, asset.Path)
+	for _, publicAsset := range s.store.MediaAssets() {
+		asset, err := s.store.MediaAssetByID(publicAsset.ID)
+		if err != nil {
+			continue
+		}
+		paths = append(paths, asset.Path, asset.PosterPath)
+		for _, derivative := range asset.Derivatives {
+			paths = append(paths, derivative.Path)
+		}
 	}
 	for _, project := range s.store.Projects(true) {
 		paths = append(paths, project.AllStoredPaths()...)

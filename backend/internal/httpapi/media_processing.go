@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
+	"image/gif"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -32,6 +35,10 @@ type processedImage struct {
 	Lens         string
 	Exposure     string
 	ISO          string
+	Animated     bool
+	FrameCount   int
+	DurationMS   int
+	PosterPath   string
 }
 
 func fileSHA256(path string) (string, error) {
@@ -196,6 +203,49 @@ func identifyEXIF(binary, absolute string) (capturedAt, camera, lens, exposure, 
 	return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2]), strings.TrimSpace(parts[3]), strings.TrimSpace(parts[4])
 }
 
+func (s *Server) gifPosterPath(relative string) string {
+	base := strings.TrimSuffix(filepath.Base(relative), filepath.Ext(relative))
+	return filepath.ToSlash(filepath.Join("derivatives", base+"-poster.png"))
+}
+
+func (s *Server) inspectGIF(relative, absolute string) (animated bool, frameCount, durationMS int, posterPath string) {
+	file, err := os.Open(absolute)
+	if err != nil {
+		return false, 0, 0, ""
+	}
+	decoded, err := gif.DecodeAll(file)
+	_ = file.Close()
+	if err != nil || len(decoded.Image) == 0 {
+		return false, 0, 0, ""
+	}
+	frameCount = len(decoded.Image)
+	for _, delay := range decoded.Delay {
+		durationMS += delay * 10
+	}
+	animated = frameCount > 1
+	posterPath = s.gifPosterPath(relative)
+	absolutePoster := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(posterPath))
+	if err := os.MkdirAll(filepath.Dir(absolutePoster), 0o755); err != nil {
+		return animated, frameCount, durationMS, ""
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, decoded.Config.Width, decoded.Config.Height))
+	draw.Draw(canvas, decoded.Image[0].Bounds(), decoded.Image[0], decoded.Image[0].Bounds().Min, draw.Src)
+	poster, err := os.Create(absolutePoster)
+	if err != nil {
+		return animated, frameCount, durationMS, ""
+	}
+	if err := png.Encode(poster, canvas); err != nil {
+		_ = poster.Close()
+		_ = os.Remove(absolutePoster)
+		return animated, frameCount, durationMS, ""
+	}
+	if err := poster.Close(); err != nil {
+		_ = os.Remove(absolutePoster)
+		return animated, frameCount, durationMS, ""
+	}
+	return animated, frameCount, durationMS, posterPath
+}
+
 func (s *Server) derivativePaths(relative string) []string {
 	base := strings.TrimSuffix(filepath.Base(relative), filepath.Ext(relative))
 	ext := strings.ToLower(filepath.Ext(relative))
@@ -212,6 +262,11 @@ func (s *Server) removeDerivatives(items []store.ImageDerivative) {
 	}
 }
 
+func (s *Server) removeProcessedImage(items []store.ImageDerivative, posterPath string) {
+	s.removeDerivatives(items)
+	removeUpload(s.config.DataDir, posterPath)
+}
+
 func (s *Server) processSavedImage(relative string) processedImage {
 	s.imageQueue <- struct{}{}
 	defer func() { <-s.imageQueue }()
@@ -222,9 +277,20 @@ func (s *Server) processSavedImage(relative string) processedImage {
 	profile := identifyColorProfile(binary, absolute)
 	capturedAt, camera, lens, exposure, iso := identifyEXIF(binary, absolute)
 	result := processedImage{Width: width, Height: height, SizeBytes: size, Status: "ready", SHA256: hash, ColorProfile: profile, CapturedAt: capturedAt, Camera: camera, Lens: lens, Exposure: exposure, ISO: iso}
+	isGIF := strings.EqualFold(filepath.Ext(relative), ".gif")
+	if isGIF {
+		result.Animated, result.FrameCount, result.DurationMS, result.PosterPath = s.inspectGIF(relative, absolute)
+		if result.Animated {
+			result.Status = "ready-animated"
+		}
+	}
 	if binary == "" || width <= 0 || height <= 0 {
 		if binary == "" {
-			result.Status = "ready-original-only"
+			if result.Animated {
+				result.Status = "ready-original-only-animated"
+			} else {
+				result.Status = "ready-original-only"
+			}
 		}
 		return result
 	}
@@ -239,9 +305,18 @@ func (s *Server) processSavedImage(relative string) processedImage {
 			result.Status = "derivative-error"
 			continue
 		}
-		// Originals are never rewritten. ImageMagick carries ICC profiles into the derivative by default.
+		// Originals are never rewritten. Animated GIF derivatives are coalesced and optimized so every frame is retained.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		command := exec.CommandContext(ctx, binary, absolute, "-auto-orient", "-resize", strconv.Itoa(targetWidth)+"x"+strconv.Itoa(targetWidth)+">", "+profile", "exif", absoluteTarget)
+		arguments := []string{absolute}
+		if isGIF {
+			arguments = append(arguments, "-coalesce")
+		}
+		arguments = append(arguments, "-auto-orient", "-resize", strconv.Itoa(targetWidth)+"x"+strconv.Itoa(targetWidth)+">", "+profile", "exif")
+		if isGIF {
+			arguments = append(arguments, "-layers", "Optimize")
+		}
+		arguments = append(arguments, absoluteTarget)
+		command := exec.CommandContext(ctx, binary, arguments...)
 		output, err := command.CombinedOutput()
 		cancel()
 		if err != nil {
@@ -272,7 +347,8 @@ func (s *Server) publicMediaAsset(asset store.MediaAsset) store.PublicMediaAsset
 		ID: asset.ID, Path: asset.Path, URL: publicUploadURL(asset.Path), OriginalName: asset.OriginalName,
 		Title: asset.Title, AltText: asset.AltText, Width: asset.Width, Height: asset.Height, SizeBytes: asset.SizeBytes,
 		ProcessingStatus: asset.ProcessingStatus, SHA256: asset.SHA256, ColorProfile: asset.ColorProfile,
-		Sources: sources, SrcSet: strings.Join(parts, ", "), CreatedAt: asset.CreatedAt, UpdatedAt: asset.UpdatedAt,
+		Sources: sources, SrcSet: strings.Join(parts, ", "), Animated: asset.Animated, FrameCount: asset.FrameCount,
+		DurationMS: asset.DurationMS, PosterURL: publicUploadURL(asset.PosterPath), CreatedAt: asset.CreatedAt, UpdatedAt: asset.UpdatedAt,
 	}
 }
 
@@ -281,14 +357,15 @@ func (s *Server) registerProcessedMedia(path, originalName, title, altText strin
 	if processed.SHA256 != "" {
 		if existing, err := s.store.MediaAssetByHash(processed.SHA256); err == nil && existing.Path != path {
 			removeUpload(s.config.DataDir, path)
-			s.removeDerivatives(processed.Derivatives)
+			s.removeProcessedImage(processed.Derivatives, processed.PosterPath)
 			return existing, true, nil
 		}
 	}
 	asset, err := s.store.UpsertMediaAsset(store.MediaAsset{
 		Path: path, OriginalName: originalName, Title: title, AltText: altText, Width: processed.Width, Height: processed.Height,
 		SizeBytes: processed.SizeBytes, ProcessingStatus: processed.Status, SHA256: processed.SHA256,
-		ColorProfile: processed.ColorProfile, Derivatives: processed.Derivatives,
+		ColorProfile: processed.ColorProfile, Derivatives: processed.Derivatives, Animated: processed.Animated,
+		FrameCount: processed.FrameCount, DurationMS: processed.DurationMS, PosterPath: processed.PosterPath,
 	})
 	return asset, false, err
 }
@@ -298,5 +375,5 @@ func (s *Server) refreshMediaAsset(asset store.MediaAsset) (store.MediaAsset, er
 	if processed.SizeBytes == 0 {
 		return store.MediaAsset{}, errors.New("media file is missing")
 	}
-	return s.store.ReplaceMediaAssetFile(asset.ID, asset.OriginalName, processed.Width, processed.Height, processed.SizeBytes, processed.Status, processed.SHA256, processed.ColorProfile, processed.Derivatives)
+	return s.store.ReplaceMediaAssetFile(asset.ID, asset.OriginalName, processed.Width, processed.Height, processed.SizeBytes, processed.Status, processed.SHA256, processed.ColorProfile, processed.Derivatives, processed.Animated, processed.FrameCount, processed.DurationMS, processed.PosterPath)
 }

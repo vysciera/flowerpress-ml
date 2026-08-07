@@ -148,10 +148,11 @@ onMounted(load)
       <label class="media-upload-panel">upload images<input type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp" :disabled="uploading" @change="upload"><progress v-if="uploading" max="100" :value="progress"></progress></label>
       <section class="media-library-grid">
         <article v-for="asset in media" :key="asset.id">
-          <button type="button" class="thumbnail-button media-library-image" @click="asset.editing = !asset.editing"><img :src="asset.url" :srcset="asset.srcset || null" sizes="240px" :alt="asset.alt_text || asset.title || asset.original_name"></button>
+          <button type="button" class="thumbnail-button media-library-image" @click="asset.editing = !asset.editing"><img :src="asset.poster_url || asset.url" :srcset="asset.animated ? null : (asset.srcset || null)" sizes="240px" :alt="asset.alt_text || asset.title || asset.original_name"></button>
           <div class="media-library-copy">
             <strong>{{ asset.title || asset.original_name || asset.path }}</strong>
             <small>{{ asset.width || '?' }}×{{ asset.height || '?' }} · {{ bytes(asset.size_bytes) }} · {{ asset.processing_status }}</small>
+            <small v-if="asset.animated">animated GIF · {{ asset.frame_count }} frames<template v-if="asset.duration_ms"> · {{ (asset.duration_ms / 1000).toFixed(1) }}s</template> · original animation preserved</small>
             <small>{{ asset.color_profile || 'unprofiled' }} · {{ asset.sources?.length || 0 }} responsive derivative{{ asset.sources?.length === 1 ? '' : 's' }}</small>
             <small v-if="asset.sha256" :title="asset.sha256">sha256 {{ asset.sha256.slice(0, 16) }}…</small>
             <small>{{ asset.usage_count }} use{{ asset.usage_count === 1 ? '' : 's' }}</small>

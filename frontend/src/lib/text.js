@@ -12,24 +12,207 @@ function escapeHTML(value) {
   })[character])
 }
 
-function renderInlineMarkdown(value) {
-  let text = escapeHTML(value)
-  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/gi, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-  text = text.replace(/`([^`]+)`/g, '<code>$1</code>')
+function safeURL(value) {
+  const url = String(value || '').trim()
+  if (/^(https?:\/\/|mailto:|\/|#)/i.test(url)) return url
+  return '#'
+}
+
+function splitCells(line) {
+  const trimmed = line.trim().replace(/^\||\|$/g, '')
+  return trimmed.split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, '|').trim())
+}
+
+function preprocessInternalLinks(value) {
+  return String(value || '').replace(/\[\[project:([^\]|]+)(?:\|([^\]]+))?\]\]/gi, (_match, target, label) => {
+    const cleanTarget = String(target).trim()
+    const href = /^\d+$/.test(cleanTarget) ? `/project-id/${cleanTarget}` : `/projects/${encodeURIComponent(cleanTarget)}`
+    return `[${String(label || cleanTarget).trim()}](${href})`
+  }).replace(/\[\[image:([^\]|]+)(?:\|([^\]]+))?\]\]/gi, (_match, target, label) => {
+    const cleanTarget = String(target).trim()
+    return `[${String(label || cleanTarget).trim()}](#image-${encodeURIComponent(cleanTarget)})`
+  })
+}
+
+function inlineMarkdown(value, footnotes = {}) {
+  const codeTokens = []
+  let text = String(value || '').replace(/`([^`]+)`/g, (_match, code) => {
+    const token = `\u0000CODE${codeTokens.length}\u0000`
+    codeTokens.push(`<code>${escapeHTML(code)}</code>`)
+    return token
+  })
+  text = escapeHTML(text)
+  text = text.replace(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+["']([^"']*)["'])?\)/g, (_match, alt, url, title) => {
+    const src = safeURL(url)
+    if (src === '#') return escapeHTML(_match)
+    return `<img src="${escapeHTML(src)}" alt="${escapeHTML(alt)}"${title ? ` title="${escapeHTML(title)}"` : ''} loading="lazy">`
+  })
+  text = text.replace(/\[([^\]]+)\]\(([^\s)]+)(?:\s+["']([^"']*)["'])?\)/g, (_match, label, url, title) => {
+    const href = safeURL(url)
+    const external = /^https?:\/\//i.test(href)
+    return `<a href="${escapeHTML(href)}"${title ? ` title="${escapeHTML(title)}"` : ''}${external ? ' target="_blank" rel="noopener noreferrer"' : ''}>${label}</a>`
+  })
+  text = text.replace(/&lt;(https?:\/\/[^&\s]+)&gt;/gi, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>')
+  text = text.replace(/\[\^([A-Za-z0-9_-]+)\]/g, (_match, id) => footnotes[id] ? `<sup class="footnote-reference"><a href="#fn-${id}" id="fnref-${id}">${id}</a></sup>` : _match)
+  text = text.replace(/~~([^~]+)~~/g, '<del>$1</del>')
+  text = text.replace(/\+\+([^+\n]+)\+\+/g, '<u>$1</u>')
   text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-  text = text.replace(/_([^_]+)_/g, '<em>$1</em>')
+  text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>')
+  text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+  text = text.replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
+  text = text.replace(/  \n/g, '<br>')
+  codeTokens.forEach((html, index) => { text = text.replace(`\u0000CODE${index}\u0000`, html) })
   return text
 }
 
+function isBlockStart(lines, index) {
+  const line = lines[index] || ''
+  const next = lines[index + 1] || ''
+  return /^\s*$/.test(line)
+    || /^\s{0,3}(#{1,6})\s+/.test(line)
+    || /^\s{0,3}(```|~~~)/.test(line)
+    || /^\s{0,3}>/.test(line)
+    || /^\s{0,3}([-+*]|\d+\.)\s+/.test(line)
+    || /^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(line)
+    || /^\s*:::/.test(line)
+    || /^\s*<!--\s*pagebreak\s*-->\s*$/i.test(line)
+    || (line.includes('|') && /^\s*\|?\s*:?-{3,}:?/.test(next))
+}
+
+function renderBlocks(lines, footnotes, headingCounts) {
+  const output = []
+  let index = 0
+  while (index < lines.length) {
+    const line = lines[index]
+    if (/^\s*$/.test(line)) { index += 1; continue }
+
+    const alignment = line.match(/^\s*:::\s*align-(left|center|right)\s*$/i)
+    if (alignment) {
+      const inner = []
+      index += 1
+      while (index < lines.length && !/^\s*:::\s*$/.test(lines[index])) inner.push(lines[index++])
+      if (index < lines.length) index += 1
+      output.push(`<div class="markdown-align markdown-align--${alignment[1].toLowerCase()}">${renderBlocks(inner, footnotes, headingCounts)}</div>`)
+      continue
+    }
+    if (/^\s*:::\s*pagebreak\s*$|^\s*<!--\s*pagebreak\s*-->\s*$/i.test(line)) {
+      output.push('<hr class="page-break" data-page-break="true">')
+      index += 1
+      continue
+    }
+
+    const fence = line.match(/^\s{0,3}(```|~~~)\s*([^\s]*)\s*$/)
+    if (fence) {
+      const marker = fence[1]
+      const language = fence[2] ? ` class="language-${escapeHTML(fence[2])}"` : ''
+      const code = []
+      index += 1
+      while (index < lines.length && !new RegExp(`^\\s{0,3}${marker}`).test(lines[index])) code.push(lines[index++])
+      if (index < lines.length) index += 1
+      output.push(`<pre><code${language}>${escapeHTML(code.join('\n'))}</code></pre>`)
+      continue
+    }
+
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/)
+    if (heading) {
+      const level = heading[1].length
+      const plain = heading[2].replace(/[*_`~+\[\]]/g, '')
+      const base = slugify(plain) || 'section'
+      const count = headingCounts.get(base) || 0
+      headingCounts.set(base, count + 1)
+      const id = count ? `${base}-${count + 1}` : base
+      output.push(`<h${level} id="${id}">${inlineMarkdown(heading[2], footnotes)}<a class="heading-anchor" href="#${id}" aria-label="Link to ${escapeHTML(plain)}">#</a></h${level}>`)
+      index += 1
+      continue
+    }
+
+    if (/^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(line)) {
+      output.push('<hr>')
+      index += 1
+      continue
+    }
+
+    if (/^\s{0,3}>/.test(line)) {
+      const quoted = []
+      while (index < lines.length && /^\s{0,3}>/.test(lines[index])) quoted.push(lines[index++].replace(/^\s{0,3}>\s?/, ''))
+      output.push(`<blockquote>${renderBlocks(quoted, footnotes, headingCounts)}</blockquote>`)
+      continue
+    }
+
+    if (line.includes('|') && /^\s*\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)+\s*\|?\s*$/.test(lines[index + 1] || '')) {
+      const headers = splitCells(line)
+      const alignmentCells = splitCells(lines[index + 1])
+      const alignments = alignmentCells.map((cell) => cell.startsWith(':') && cell.endsWith(':') ? 'center' : cell.endsWith(':') ? 'right' : 'left')
+      index += 2
+      const rows = []
+      while (index < lines.length && lines[index].includes('|') && !/^\s*$/.test(lines[index])) rows.push(splitCells(lines[index++]))
+      output.push(`<div class="markdown-table-wrap"><table><thead><tr>${headers.map((cell, i) => `<th style="text-align:${alignments[i] || 'left'}">${inlineMarkdown(cell, footnotes)}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${headers.map((_header, i) => `<td style="text-align:${alignments[i] || 'left'}">${inlineMarkdown(row[i] || '', footnotes)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`)
+      continue
+    }
+
+    const listMatch = line.match(/^\s{0,3}([-+*]|\d+\.)\s+(.+)$/)
+    if (listMatch) {
+      const ordered = /\d+\./.test(listMatch[1])
+      const items = []
+      while (index < lines.length) {
+        const item = lines[index].match(/^\s{0,3}([-+*]|\d+\.)\s+(.+)$/)
+        if (!item || /\d+\./.test(item[1]) !== ordered) break
+        let body = item[2]
+        const task = body.match(/^\[([ xX])\]\s+(.+)$/)
+        if (task) body = `<input type="checkbox" disabled${task[1].toLowerCase() === 'x' ? ' checked' : ''}> ${inlineMarkdown(task[2], footnotes)}`
+        else body = inlineMarkdown(body, footnotes)
+        items.push(`<li${task ? ' class="task-list-item"' : ''}>${body}</li>`)
+        index += 1
+      }
+      output.push(`<${ordered ? 'ol' : 'ul'}${items.some((item) => item.includes('task-list-item')) ? ' class="task-list"' : ''}>${items.join('')}</${ordered ? 'ol' : 'ul'}>`)
+      continue
+    }
+
+    const paragraph = []
+    while (index < lines.length && !/^\s*$/.test(lines[index]) && (paragraph.length === 0 || !isBlockStart(lines, index))) paragraph.push(lines[index++])
+    if (!paragraph.length) { paragraph.push(lines[index++]) }
+    output.push(`<p>${inlineMarkdown(paragraph.join('\n').replace(/(?<!  )\n/g, ' '), footnotes)}</p>`)
+  }
+  return output.join('')
+}
+
 export function renderMarkdown(value) {
-  return String(value || '').split(/\n\s*\n/).map((block) => {
-    const lines = block.split('\n')
-    if (lines.every((line) => /^\s*-\s+/.test(line))) {
-      return `<ul>${lines.map((line) => `<li>${renderInlineMarkdown(line.replace(/^\s*-\s+/, ''))}</li>`).join('')}</ul>`
-    }
-    if (lines.every((line) => /^\s*\d+\.\s+/.test(line))) {
-      return `<ol>${lines.map((line) => `<li>${renderInlineMarkdown(line.replace(/^\s*\d+\.\s+/, ''))}</li>`).join('')}</ol>`
-    }
-    return `<p>${lines.map(renderInlineMarkdown).join('<br>')}</p>`
-  }).join('')
+  const source = preprocessInternalLinks(String(value || '')).replace(/\r\n?/g, '\n')
+  const footnotes = {}
+  const lines = []
+  source.split('\n').forEach((line) => {
+    const definition = line.match(/^\[\^([A-Za-z0-9_-]+)\]:\s+(.+)$/)
+    if (definition) footnotes[definition[1]] = definition[2]
+    else lines.push(line)
+  })
+  let html = renderBlocks(lines, footnotes, new Map())
+  const usedFootnotes = Object.entries(footnotes).filter(([id]) => source.includes(`[^${id}]`))
+  if (usedFootnotes.length) {
+    html += `<section class="footnotes"><hr><ol>${usedFootnotes.map(([id, text]) => `<li id="fn-${id}">${inlineMarkdown(text, footnotes)} <a href="#fnref-${id}" aria-label="Back to reference">↩</a></li>`).join('')}</ol></section>`
+  }
+  return html
+}
+
+export function splitMarkdownPages(value) {
+  const pages = String(value || '').replace(/\r\n?/g, '\n').split(/(?:^|\n)\s*(?:[:]{3}\s*pagebreak|<!--\s*pagebreak\s*-->)\s*(?=\n|$)/i)
+  return pages.map((page) => page.trim()).filter((page) => page.length > 0)
+}
+
+export function extractHeadings(value) {
+  const counts = new Map()
+  return String(value || '').split(/\r?\n/).flatMap((line) => {
+    const match = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/)
+    if (!match) return []
+    const text = match[2].replace(/[*_`~+\[\]]/g, '').trim()
+    const base = slugify(text) || 'section'
+    const count = counts.get(base) || 0
+    counts.set(base, count + 1)
+    return [{ level: match[1].length, text, id: count ? `${base}-${count + 1}` : base }]
+  })
+}
+
+export function markdownStats(value) {
+  const plain = String(value || '').replace(/```[\s\S]*?```/g, ' ').replace(/[#>*_~`\[\]()|:-]/g, ' ')
+  const words = plain.trim() ? plain.trim().split(/\s+/).length : 0
+  return { words, characters: String(value || '').length, minutes: Math.max(1, Math.ceil(words / 220)) }
 }
