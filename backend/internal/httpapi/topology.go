@@ -491,3 +491,44 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 	response.Stats["edges"] = len(response.Edges)
 	return response
 }
+
+var houseWordPattern = regexp.MustCompile(`(?i)\bhouse\b`)
+
+func houseWordCount(values ...string) int {
+	count := 0
+	for _, value := range values {
+		count += len(houseWordPattern.FindAllString(value, -1))
+	}
+	return count
+}
+
+func (s *Server) siteHouseCount(projects []store.Project, exhibitions []store.PublicExhibition, listening store.ListeningState) int {
+	count := 0
+	for _, project := range projects {
+		count += houseWordCount(project.Title, project.Description, project.Text, project.Group, project.PasswordHint)
+		for _, image := range project.Images {
+			count += houseWordCount(image.Title, image.Description, image.AltText)
+		}
+		for _, asset := range project.Assets {
+			count += houseWordCount(asset.Title, asset.Description, asset.Creator, asset.OriginalName)
+		}
+	}
+	about := s.store.About()
+	count += houseWordCount(about.Text, about.ImageMetadata.Title, about.ImageMetadata.Description, about.ImageMetadata.AltText)
+	for _, link := range about.ContactLinks {
+		count += houseWordCount(link.Label)
+	}
+	for _, exhibition := range exhibitions {
+		count += houseWordCount(exhibition.Title, exhibition.Text)
+		for _, item := range exhibition.Items {
+			count += houseWordCount(item.Caption)
+		}
+	}
+	settings := s.store.Settings()
+	count += houseWordCount(settings.SiteTitle, settings.Intro, settings.HouseDescription)
+	for _, motd := range listening.MOTDs {
+		count += houseWordCount(motd.Text)
+	}
+	count += houseWordCount(listening.Laboratory.LabelText, listening.Laboratory.Prefix, listening.Laboratory.Suffix, listening.Laboratory.CustomTemplate)
+	return count
+}
