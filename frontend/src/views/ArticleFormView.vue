@@ -1,21 +1,33 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
+import EditorPanel from '../components/forms/EditorPanel.vue'
+import ArticleImageFields from '../components/forms/ArticleImageFields.vue'
+import RelationshipsPanel from '../components/forms/RelationshipsPanel.vue'
+import ReviewLinksPanel from '../components/forms/ReviewLinksPanel.vue'
+import RevisionHistoryPanel from '../components/forms/RevisionHistoryPanel.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import { api, apiUpload } from '../lib/api.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
+import { changedFieldLabels } from '../lib/format.js'
+import { PROJECT_STATUS_VALUES } from '../lib/resources.js'
 import { articleImageReferences, renderMarkdown, slugify } from '../lib/text.js'
+import { useFormSections } from '../composables/useFormSections.js'
+import { useProjectRevisions } from '../composables/useProjectRevisions.js'
+import { useUnsavedGuard } from '../composables/useUnsavedGuard.js'
 import { askConfirm } from '../state/confirm.js'
-import { articleEditSlug, navigate, navigationGuard, route, routeClick } from '../state/router.js'
+import { articleEditSlug, navigate, route, routeClick } from '../state/router.js'
 
 const editSlug = articleEditSlug(route.path)
 const editing = Boolean(editSlug)
+const projectAPIBase = editing ? `/api/projects/${encodeURIComponent(editSlug)}` : ''
 const initializing = ref(editing)
 const loading = ref(false)
 const uploadProgress = ref(0)
 const error = ref('')
 const message = ref('')
 const dirty = ref(false)
+useUnsavedGuard(dirty, 'You have unsaved article changes that will be lost.')
 const editorRef = ref(null)
 const previewEditorRef = ref(null)
 const previewMode = ref(false)
@@ -35,13 +47,8 @@ const projectPasswordProtected = ref(false)
 const currentArticleID = ref(0)
 const wasPublished = ref(false)
 const thumbnailMediaOpen = ref(false)
-const revisions = ref([])
-const reviewLinks = ref([])
-const reviewLabel = ref('')
-const reviewExpiresValue = ref(1)
-const reviewExpiresUnit = ref('days')
-const latestReviewURL = ref('')
-const collapsed = reactive({ routes: false, identity: false, writing: false, images: true, reviewLinks: true, relationships: true, revisions: true })
+const { revisions, loadRevisions } = useProjectRevisions(projectAPIBase, editing)
+const { collapsed, toggleSection } = useFormSections({ routes: false, identity: false, writing: false, images: true, reviewLinks: true, relationships: true, revisions: true })
 
 function currentArticleDate() {
   return new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).format(new Date())
@@ -130,7 +137,6 @@ const selectedThumbnailLabel = computed(() => {
 const previewCoverReferencedInline = computed(() => Boolean(selectedThumbnailImage.value?.id) && references.value.has(String(selectedThumbnailImage.value.id)))
 
 function mark() { dirty.value = true }
-function toggleSection(name) { collapsed[name] = !collapsed[name] }
 function imagePayload(image) {
   return {
     id: image.id,
@@ -237,53 +243,6 @@ function mediaAdded(asset) {
   return libraryImages.value.some((item) => item.url === asset.url) || keptExisting.value.some((item) => item.url === asset.url)
 }
 
-async function loadRevisions() {
-  if (!editing) return
-  try { revisions.value = (await api(`/api/projects/${encodeURIComponent(editSlug)}/revisions`)).revisions || [] }
-  catch { revisions.value = [] }
-}
-async function loadReviewLinks() {
-  if (!editing) return
-  try { reviewLinks.value = (await api(`/api/projects/${encodeURIComponent(editSlug)}/review-links`)).review_links || [] }
-  catch { reviewLinks.value = [] }
-}
-async function createReviewLink() {
-  error.value = ''
-  latestReviewURL.value = ''
-  try {
-    const payload = {
-      label: reviewLabel.value,
-      expires_in: reviewExpiresUnit.value === 'never' ? 0 : Number(reviewExpiresValue.value) || 1,
-      expires_unit: reviewExpiresUnit.value,
-    }
-    const data = await api(`/api/projects/${encodeURIComponent(editSlug)}/review-links`, { method: 'POST', body: JSON.stringify(payload) })
-    latestReviewURL.value = new URL(data.url, window.location.origin).href
-    reviewLabel.value = ''
-    reviewExpiresValue.value = 1
-    reviewExpiresUnit.value = 'days'
-    await loadReviewLinks()
-  } catch (caught) { error.value = caught.message }
-}
-function validReviewDate(value) {
-  if (!value) return false
-  const date = new Date(value)
-  return Number.isFinite(date.getTime()) && date.getUTCFullYear() > 1
-}
-function formatReviewDate(value) { return validReviewDate(value) ? new Date(value).toLocaleString() : '' }
-function reviewLinkState(link) {
-  if (validReviewDate(link.revoked_at)) return 'revoked'
-  if (validReviewDate(link.expires_at) && new Date(link.expires_at).getTime() <= Date.now()) return 'expired'
-  return 'active'
-}
-async function revokeReviewLink(link) {
-  if (!await askConfirm({ title: 'Revoke review link?', message: 'Anyone using this private URL will lose access immediately.', confirmLabel: 'revoke link', danger: true })) return
-  try { await api(`/api/projects/${encodeURIComponent(editSlug)}/review-links/${link.id}`, { method: 'DELETE' }); await loadReviewLinks() }
-  catch (caught) { error.value = caught.message }
-}
-async function copyReviewURL() {
-  if (!latestReviewURL.value) return
-  try { await navigator.clipboard.writeText(latestReviewURL.value); message.value = 'Review URL copied.' } catch { /* URL remains visible. */ }
-}
 function revisionChanges(revision) {
   const snapshot = revision.project || {}
   const fields = [
@@ -299,7 +258,7 @@ function revisionChanges(revision) {
     ['images', JSON.stringify((snapshot.images || []).map((image) => [image.id, image.url, image.title, image.date, image.description, image.alt_text, image.article_layout])), JSON.stringify(previewImages.value.map((image) => [image.id, image.url, image.title, image.date, image.description, image.alt_text, image.article_layout]))],
     ['thumbnail', snapshot.thumbnail_url || snapshot.image_url || '', selectedThumbnail.value || ''],
   ]
-  return fields.filter(([, left, right]) => left !== right).map(([label]) => label)
+  return changedFieldLabels(fields)
 }
 async function restoreRevision(revision) {
   const confirmed = await askConfirm({ title: 'Restore revision?', message: `Restore the saved state from ${new Date(revision.created_at).toLocaleString()}? The current article will be preserved as another revision.`, confirmLabel: 'restore' })
@@ -357,7 +316,7 @@ async function load() {
     const chosen = existingImages.value.find((image) => String(image.id) === String(article.thumbnail_image?.id) || image.url === currentThumbnailURL.value)
     const selectedMedia = media.value.find((asset) => asset.url === currentThumbnailURL.value)
     thumbnailChoice.value = chosen ? `existing:${chosen.id}` : (selectedMedia ? `media:${selectedMedia.id}` : '')
-    await Promise.all([loadRevisions(), loadReviewLinks()])
+    await loadRevisions()
   } catch (caught) {
     error.value = caught.message
   } finally {
@@ -479,10 +438,8 @@ async function removeArticle() {
 
 onMounted(async () => {
   await load()
-  navigationGuard.value = () => dirty.value ? 'You have unsaved article changes that will be lost.' : ''
 })
 onBeforeUnmount(() => {
-  navigationGuard.value = null
   newImages.value.forEach((image) => image.preview && URL.revokeObjectURL(image.preview))
   if (thumbnailPreview.value) URL.revokeObjectURL(thumbnailPreview.value)
 })
@@ -551,9 +508,7 @@ onBeforeUnmount(() => {
       </section>
 
       <div v-else class="article-authoring-controls">
-        <section class="editor-panel article-routing-panel">
-          <header><span>01</span><div><h2>route / access</h2><p>Article URL, dedicated thumbnail, and optional visitor gate.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.routes" :aria-label="collapsed.routes ? 'expand route and access' : 'collapse route and access'" @click="toggleSection('routes')">{{ collapsed.routes ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.routes" class="editor-panel-body article-route-access-body">
+        <EditorPanel class="article-routing-panel" number="01" title="route / access" description="Article URL, dedicated thumbnail, and optional visitor gate." :collapsed="collapsed.routes" collapse-label="route and access" body-class="article-route-access-body" @toggle="toggleSection('routes')">
             <div class="form-grid article-routing-grid">
               <label>custom slug<input v-model="form.slug" pattern="(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*" :placeholder="slugify(form.title)"><small>{{ articlePath }}</small></label>
               <label>article password<input v-model="form.project_password" type="password" autocomplete="new-password" placeholder="optional"></label>
@@ -576,24 +531,21 @@ onBeforeUnmount(() => {
                 </article>
               </div>
             </section>
-          </div>
-        </section>
+        </EditorPanel>
 
-        <section class="editor-panel article-identity-panel">
-          <header><span>02</span><div><h2>article</h2><p>Identity, publication, and reading behavior.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.identity" :aria-label="collapsed.identity ? 'expand article identity' : 'collapse article identity'" @click="toggleSection('identity')">{{ collapsed.identity ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.identity" class="editor-panel-body"><div class="form-grid article-identity-grid">
+        <EditorPanel class="article-identity-panel" number="02" title="article" description="Identity, publication, and reading behavior." :collapsed="collapsed.identity" collapse-label="article identity" @toggle="toggleSection('identity')">
+          <div class="form-grid article-identity-grid">
             <label>title *<input v-model="form.title" required></label>
             <label>date<input v-model="form.date_year" placeholder="August 7, 2026"></label>
-            <label>publication state<select v-model="form.status"><option>Draft</option><option>Published</option><option>Unlisted</option><option>Scheduled</option><option>Archived</option></select></label>
+            <label>publication state<select v-model="form.status"><option v-for="status in PROJECT_STATUS_VALUES" :key="status" :value="status">{{ status }}</option></select></label>
             <label>reading mode<select v-model="form.reading_mode"><option>Continuous</option><option>Paged</option></select></label>
             <label v-if="form.status === 'Scheduled'" class="span-two">publish at<input v-model="form.publish_at" type="datetime-local" required></label>
             <label class="span-two">description<textarea v-model="form.description" rows="4" placeholder="optional index description"></textarea></label>
-          </div></div>
-        </section>
+          </div>
+        </EditorPanel>
 
-        <section class="editor-panel article-writing-panel">
-          <header><span>03</span><div><h2>writing</h2><p>Markdown body with page breaks, internal links, and inline image placement.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.writing" :aria-label="collapsed.writing ? 'expand writing' : 'collapse writing'" @click="toggleSection('writing')">{{ collapsed.writing ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.writing" class="editor-panel-body"><MarkdownEditor
+        <EditorPanel class="article-writing-panel" number="03" title="writing" description="Markdown body with page breaks, internal links, and inline image placement." :collapsed="collapsed.writing" @toggle="toggleSection('writing')">
+          <MarkdownEditor
             ref="editorRef"
             v-model="form.text"
             :rows="30"
@@ -602,84 +554,69 @@ onBeforeUnmount(() => {
             allow-page-break
             allow-image-insert
             @insert-image="imagePickerOpen = true"
-          /></div>
-        </section>
+          />
+        </EditorPanel>
 
-        <section class="editor-panel article-image-desk">
-          <header>
-            <span>04</span>
-            <div><h2>images</h2><p>Attach images, choose their article layout, and place them into the writing.</p></div>
-            <div class="article-image-desk-actions">
-              <label class="html-button">upload images<input class="visually-hidden" type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp" @change="addFiles"></label>
-              <button type="button" @click="imagePickerOpen = true">insert image</button>
-              <button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.images" :aria-label="collapsed.images ? 'expand images' : 'collapse images'" @click="toggleSection('images')">{{ collapsed.images ? '▸' : '▾' }}</button>
-            </div>
-          </header>
-          <div v-show="!collapsed.images" class="editor-panel-body">
+        <EditorPanel class="article-image-desk" number="04" title="images" description="Attach images, choose their article layout, and place them into the writing." :collapsed="collapsed.images" actions-class="article-image-desk-actions" @toggle="toggleSection('images')">
+          <template #actions>
+            <label class="html-button">upload images<input class="visually-hidden" type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp" @change="addFiles"></label>
+            <button type="button" @click="imagePickerOpen = true">insert image</button>
+          </template>
             <div v-if="existingImages.length || libraryImages.length || newImages.length" class="article-image-list">
               <article v-for="image in existingImages" :key="`existing-${image.id}`" :class="{ removed: !image.keep }">
                 <img :src="image.poster_url || image.url" :alt="image.alt_text || image.title">
-                <div class="article-image-fields">
-                  <label>title<input v-model="image.title"></label><label>caption<textarea v-model="image.description" rows="2"></textarea></label><label>alt text<input v-model="image.alt_text"></label><label>date<input v-model="image.date"></label>
-                  <label>layout<select v-model="image.article_layout"><option value="left">float left</option><option value="right">float right</option><option value="center">center</option><option value="wide">wide</option><option value="full">full width</option></select></label>
-                </div>
+                <ArticleImageFields :image="image" />
                 <div class="article-image-actions"><button v-if="image.keep" type="button" @click="insertImage(image)">{{ imagePlaced(image) ? 'insert again' : 'insert in article' }}</button><button v-if="image.keep" type="button" @click="chooseThumbnail('existing', image)">{{ thumbnailChoice === `existing:${image.id}` ? 'thumbnail selected' : 'use thumbnail' }}</button><button type="button" @click="image.keep ? removeExisting(image) : restoreExisting(image)">{{ image.keep ? 'remove' : 'restore' }}</button></div>
               </article>
               <article v-for="(image, index) in libraryImages" :key="`library-${image.localID}`">
                 <img :src="image.poster_url || image.url" :alt="image.alt_text || image.title">
-                <div class="article-image-fields">
-                  <label>title<input v-model="image.title"></label><label>caption<textarea v-model="image.description" rows="2"></textarea></label><label>alt text<input v-model="image.alt_text"></label><label>date<input v-model="image.date"></label>
-                  <label>layout<select v-model="image.article_layout"><option value="left">float left</option><option value="right">float right</option><option value="center">center</option><option value="wide">wide</option><option value="full">full width</option></select></label>
-                </div>
+                <ArticleImageFields :image="image" />
                 <div class="article-image-actions"><button type="button" @click="insertImage(image)">{{ imagePlaced(image) ? 'insert again' : 'insert in article' }}</button><button type="button" @click="chooseThumbnail('library', image)">{{ thumbnailChoice === `library:${image.localID}` ? 'thumbnail selected' : 'use thumbnail' }}</button><button type="button" @click="removeLibrary(index)">remove</button></div>
               </article>
               <article v-for="(image, index) in newImages" :key="`new-${image.localID}`">
                 <img :src="image.preview" :alt="image.alt_text || image.title || image.file?.name">
-                <div class="article-image-fields">
-                  <label>title<input v-model="image.title" :placeholder="image.file?.name"></label><label>caption<textarea v-model="image.description" rows="2"></textarea></label><label>alt text<input v-model="image.alt_text"></label><label>date<input v-model="image.date"></label>
-                  <label>layout<select v-model="image.article_layout"><option value="left">float left</option><option value="right">float right</option><option value="center">center</option><option value="wide">wide</option><option value="full">full width</option></select></label>
-                </div>
+                <ArticleImageFields :image="image" :title-placeholder="image.file?.name || ''" />
                 <div class="article-image-actions"><button type="button" @click="insertImage(image)">{{ imagePlaced(image) ? 'insert again' : 'insert in article' }}</button><button type="button" @click="chooseThumbnail('new', image)">{{ thumbnailChoice === `new:${image.localID}` ? 'thumbnail selected' : 'use thumbnail' }}</button><button type="button" @click="removeNew(index)">remove</button></div>
               </article>
             </div>
             <p v-else class="compact-owner-empty">No article images attached.</p>
-          </div>
-        </section>
+        </EditorPanel>
 
-        <section v-if="editing" class="editor-panel review-links-panel">
-          <header><span>05</span><div><h2>private review links</h2><p>Create revocable, optionally expiring access to this article before public release.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.reviewLinks" :aria-label="collapsed.reviewLinks ? 'expand private review links' : 'collapse private review links'" @click="toggleSection('reviewLinks')">{{ collapsed.reviewLinks ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.reviewLinks" class="editor-panel-body">
-            <div class="review-link-create">
-              <label>label<input v-model="reviewLabel" placeholder="editor review"></label>
-              <label>expires in<input v-model.number="reviewExpiresValue" type="number" min="1" max="365" :disabled="reviewExpiresUnit === 'never'"></label>
-              <label>unit<select v-model="reviewExpiresUnit"><option value="hours">hours</option><option value="days">days</option><option value="weeks">weeks</option><option value="never">never</option></select></label>
-              <button type="button" @click="createReviewLink">create private URL</button>
-            </div>
-            <div v-if="latestReviewURL" class="generated-review-url"><input :value="latestReviewURL" readonly><button type="button" @click="copyReviewURL">copy</button></div>
-            <div class="review-link-list">
-              <article v-for="link in reviewLinks" :key="link.id"><div><strong>{{ link.label || `review ${link.id}` }}</strong><small>created {{ formatReviewDate(link.created_at) }}<template v-if="validReviewDate(link.expires_at)"> · expires {{ formatReviewDate(link.expires_at) }}</template><template v-else> · no expiration</template></small><small v-if="validReviewDate(link.last_used)">last used {{ formatReviewDate(link.last_used) }}</small></div><span>{{ reviewLinkState(link) }}</span><button v-if="reviewLinkState(link) === 'active'" type="button" @click="revokeReviewLink(link)">revoke</button></article>
-              <p v-if="!reviewLinks.length">No private review links.</p>
-            </div>
-          </div>
-        </section>
+        <ReviewLinksPanel
+          v-if="editing"
+          :api-base="projectAPIBase"
+          number="05"
+          description="Create revocable, optionally expiring access to this article before public release."
+          :collapsed="collapsed.reviewLinks"
+          @toggle="toggleSection('reviewLinks')"
+          @error="error = $event"
+          @message="message = $event"
+        />
 
-        <section class="editor-panel article-relationships-panel">
-          <header><span>06</span><div><h2>relationships</h2><p>Connect this writing to sequences, parent work, and related resources without changing its article route.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.relationships" :aria-label="collapsed.relationships ? 'expand relationships' : 'collapse relationships'" @click="toggleSection('relationships')">{{ collapsed.relationships ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.relationships" class="editor-panel-body"><div class="form-grid relationship-grid">
-            <label>parent resource<select v-model="form.parent_project_id"><option value="">none</option><option v-for="project in relationOptions" :key="`parent-${project.id}`" :value="project.id">{{ project.title }} · {{ project.type }}</option></select></label>
-            <label>previous resource<select v-model="form.previous_project_id"><option value="">none</option><option v-for="project in relationOptions" :key="`previous-${project.id}`" :value="project.id">{{ project.title }} · {{ project.type }}</option></select></label>
-            <label>next resource<select v-model="form.next_project_id"><option value="">none</option><option v-for="project in relationOptions" :key="`next-${project.id}`" :value="project.id">{{ project.title }} · {{ project.type }}</option></select></label>
-            <label>related resources<select v-model="form.related_project_ids" multiple size="6"><option v-for="project in relationOptions" :key="`related-${project.id}`" :value="project.id">{{ project.title }} · {{ project.type }}</option></select></label>
-          </div></div>
-        </section>
+        <RelationshipsPanel
+          class="article-relationships-panel"
+          :form="form"
+          :options="relationOptions"
+          number="06"
+          description="Connect this writing to sequences, parent work, and related resources without changing its article route."
+          :collapsed="collapsed.relationships"
+          noun="resource"
+          option-types
+          :related-size="6"
+          @toggle="toggleSection('relationships')"
+        />
 
-        <section v-if="editing" class="editor-panel article-revisions-panel">
-          <header><span>07</span><div><h2>revision history</h2><p>Each saved update preserves the previous article state.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.revisions" :aria-label="collapsed.revisions ? 'expand revision history' : 'collapse revision history'" @click="toggleSection('revisions')">{{ collapsed.revisions ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.revisions" class="editor-panel-body revision-list">
-            <article v-for="revision in revisions" :key="revision.id"><div><strong>{{ revision.project.title }}</strong><small>{{ revision.label }} · {{ new Date(revision.created_at).toLocaleString() }}</small><small>differs in: {{ revisionChanges(revision).join(', ') || 'no current fields' }}</small></div><span>{{ revision.project.status }}</span><button type="button" @click="restoreRevision(revision)">restore</button></article>
-            <p v-if="!revisions.length">No saved revisions yet.</p>
-          </div>
-        </section>
+        <RevisionHistoryPanel
+          v-if="editing"
+          class="article-revisions-panel"
+          :revisions="revisions"
+          :changes="revisionChanges"
+          number="07"
+          description="Each saved update preserves the previous article state."
+          :collapsed="collapsed.revisions"
+          @toggle="toggleSection('revisions')"
+          @restore="restoreRevision"
+        />
       </div>
     </form>
 

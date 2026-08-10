@@ -372,12 +372,21 @@ func imageIDForPath(path string) string {
 
 func (p *Project) normalize() bool {
 	changed := false
-	if p.Type != ProjectTypeArticle && p.Type != ProjectTypeDocument && p.Type != ProjectTypeCollection && p.Type != ProjectTypeArtifact && p.Type != ProjectTypeApplication {
+	if canonical, ok := CanonicalProjectType(p.Type); ok {
+		if p.Type != canonical {
+			p.Type = canonical
+			changed = true
+		}
+	} else {
 		p.Type = ProjectTypeArticle
 		changed = true
 	}
-	validStatus := p.Status == ProjectStatusDraft || p.Status == ProjectStatusPublished || p.Status == ProjectStatusUnlisted || p.Status == ProjectStatusScheduled || p.Status == ProjectStatusArchived
-	if !validStatus {
+	if canonical, ok := CanonicalProjectStatus(p.Status); ok {
+		if p.Status != canonical {
+			p.Status = canonical
+			changed = true
+		}
+	} else {
 		p.Status = ProjectStatusPublished
 		changed = true
 	}
@@ -414,9 +423,12 @@ func (p *Project) normalize() bool {
 	p.ApplicationURL = strings.TrimSpace(p.ApplicationURL)
 	p.ApplicationStatus = strings.ToLower(strings.TrimSpace(p.ApplicationStatus))
 	if p.Type == ProjectTypeApplication {
-		switch p.ApplicationStatus {
-		case ApplicationStatusOnline, ApplicationStatusStarting, ApplicationStatusOffline, ApplicationStatusUnavailable:
-		default:
+		if canonical, ok := CanonicalApplicationStatus(p.ApplicationStatus); ok {
+			if p.ApplicationStatus != canonical {
+				p.ApplicationStatus = canonical
+				changed = true
+			}
+		} else {
 			p.ApplicationStatus = ApplicationStatusOffline
 			changed = true
 		}

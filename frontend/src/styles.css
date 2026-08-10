@@ -5450,10 +5450,10 @@ img.artifact-audio-cover {
 .application-binding-editor small { line-height: 1.4; color: #555; }
 .application-project { max-width: 1040px; margin: 24px auto 0; }
 .application-stage { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(230px, .45fr); height: 430px; border: 1px solid #777; }
-.application-preview-shell { position: relative; min-width: 0; height: 430px; overflow: hidden; border-right: 1px solid #777; background: #fff; }
-.application-preview-image { display: grid; place-items: center; width: 100%; height: 430px; border: 0; padding: 0; background: #fff; overflow: hidden; }
+.application-preview-shell { position: relative; min-width: 0; height: 100%; overflow: hidden; border-right: 1px solid #777; background: #fff; }
+.application-preview-image { display: grid; place-items: center; width: 100%; height: 100%; border: 0; padding: 0; background: #fff; overflow: hidden; }
 .application-preview-image img,
-.application-stage > img { width: 100%; height: 430px; min-height: 0; max-height: none; object-fit: contain; display: block; background: #fff; }
+.application-stage > img { width: 100%; height: 100%; min-height: 0; max-height: none; object-fit: contain; display: block; background: #fff; }
 .application-slide-arrow { position: absolute; z-index: 2; top: 50%; width: 48px; height: 76px; padding: 0; border: 0; transform: translateY(-50%); background: transparent; color: rgba(255,255,255,.76); font: 400 3.4rem/1 Georgia, serif; text-shadow: 0 1px 5px rgba(0,0,0,.38); cursor: pointer; opacity: .82; transition: color 120ms ease, opacity 120ms ease, text-shadow 120ms ease; }
 .application-slide-arrow--previous { left: 5px; }
 .application-slide-arrow--next { right: 5px; }

@@ -1,4 +1,5 @@
 <script setup>
+import { humanBytes } from '../lib/format.js'
 import { computed, ref } from 'vue'
 import AssetViewer from './AssetViewer.vue'
 import AudioPlayer from './AudioPlayer.vue'
@@ -16,14 +17,6 @@ function url(value) {
   const target = new URL(value, window.location.origin)
   if (props.review) target.searchParams.set('review', props.review)
   return target.pathname + target.search
-}
-function humanBytes(value) {
-  const size = Number(value) || 0
-  if (!size) return ''
-  if (size < 1024) return `${size} B`
-  if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KB`
-  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(1)} MB`
-  return `${(size / 1024 ** 3).toFixed(2)} GB`
 }
 function formatDuration(seconds) {
   const value = Math.max(0, Math.round(Number(seconds) || 0))

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import EmptyProjectState from '../components/EmptyProjectState.vue'
 import FlashMessage from '../components/FlashMessage.vue'
+import ProjectResourceActions from '../components/ProjectResourceActions.vue'
 import { api } from '../lib/api.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { renderMarkdown } from '../lib/text.js'
@@ -102,12 +103,6 @@ function thumbnailURL(project) { return project.thumbnail_image?.poster_url || p
 function summaryHTML(project) { return renderMarkdown(project.description || '') }
 function archiveNumber(index) { return String(((page.value - 1) * 8) + index + 1).padStart(2, '0') }
 function typeClass(project) { return `project-type-mark--${String(project.type || 'document').toLowerCase()}` }
-function isApplication(project) { return project?.type === 'Application' }
-function canLaunchApplication(project) {
-  return isApplication(project)
-    && Boolean(project?.application_url)
-    && String(project?.application_status || '').toLowerCase() !== 'offline'
-}
 function openProjectThumbnail(project) {
   const item = project.thumbnail_image || {
     url: project.thumbnail_image?.url || project.thumbnail_url || project.image_url || DEFAULT_IMAGE_URL,
@@ -142,7 +137,7 @@ function openProjectThumbnail(project) {
       <div v-if="featured.length" class="featured-project-grid">
         <article v-for="project in featured" :key="project.id">
           <button type="button" class="thumbnail-button" @click="openProjectThumbnail(project)"><img :src="thumbnailURL(project)" :alt="project.thumbnail_image?.alt_text || project.title"></button>
-          <div><a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a><div class="project-description markdown-body" v-html="summaryHTML(project)"></div><a v-if="canLaunchApplication(project)" class="project-resource-link" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch application ↗</a></div>
+          <div><a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a><div class="project-description markdown-body" v-html="summaryHTML(project)"></div><ProjectResourceActions :project="project" :show-view="false" launch-label="launch application ↗" /></div>
         </article>
       </div>
       <p v-if="featuredExhibition" class="featured-exhibition-link"><a :href="featuredExhibition.link_url" @click="routeClick($event, featuredExhibition.link_url)">featured exhibition / {{ featuredExhibition.title }}</a></p>
@@ -168,7 +163,7 @@ function openProjectThumbnail(project) {
             </div>
             <small v-if="project.group" class="project-group">{{ project.group }}</small>
             <div v-if="project.description" class="project-visual-description markdown-body" v-html="summaryHTML(project)"></div>
-            <div class="project-resource-actions"><a class="project-resource-link" :href="project.link_url" @click="routeClick($event, project.link_url)">view →</a><a v-if="canLaunchApplication(project)" class="project-resource-link" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch ↗</a></div>
+            <div class="project-resource-actions"><ProjectResourceActions :project="project" /></div>
           </div>
         </article>
       </section>
@@ -185,7 +180,7 @@ function openProjectThumbnail(project) {
               <i v-if="project.date_year">{{ project.date_year }}</i>
             </div>
             <div class="project-description markdown-body" v-html="summaryHTML(project)"></div>
-            <div class="project-resource-actions"><a class="project-resource-link" :href="project.link_url" @click="routeClick($event, project.link_url)">{{ displayPath(project) }}</a><a v-if="canLaunchApplication(project)" class="project-resource-link" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch ↗</a></div>
+            <div class="project-resource-actions"><ProjectResourceActions :project="project" :view-label="displayPath(project)" /></div>
           </div>
         </article>
       </section>
@@ -199,7 +194,7 @@ function openProjectThumbnail(project) {
             <span class="project-archive-number">{{ archiveNumber(index) }}</span>
             <a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a>
             <span class="project-type-mark" :class="typeClass(project)">{{ project.type }}</span>
-            <a v-if="canLaunchApplication(project)" class="project-resource-link" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch ↗</a>
+            <ProjectResourceActions :project="project" :show-view="false" />
           </div>
         </article>
       </section>
@@ -213,7 +208,7 @@ function openProjectThumbnail(project) {
             <a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a>
             <small v-if="project.group">{{ project.group }}</small>
             <div v-if="project.description" class="markdown-body" v-html="summaryHTML(project)"></div>
-            <a v-if="canLaunchApplication(project)" class="project-resource-link" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch ↗</a>
+            <ProjectResourceActions :project="project" :show-view="false" />
           </div>
           <span class="project-ledger-year">{{ project.date_year || '—' }}</span>
         </article>
@@ -229,7 +224,7 @@ function openProjectThumbnail(project) {
             <span class="project-type-mark" :class="typeClass(project)">{{ project.type }}</span>
             <a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a>
             <small v-if="project.date_year">{{ project.date_year }}</small>
-            <a v-if="canLaunchApplication(project)" class="project-resource-link" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch ↗</a>
+            <ProjectResourceActions :project="project" :show-view="false" />
           </div>
         </article>
       </section>
@@ -245,7 +240,7 @@ function openProjectThumbnail(project) {
             <h2><a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a></h2>
             <small v-if="project.group">{{ project.group }}</small>
             <div v-if="project.description" class="markdown-body" v-html="summaryHTML(project)"></div>
-            <div class="project-resource-actions"><a class="project-resource-link" :href="project.link_url" @click="routeClick($event, project.link_url)">view →</a><a v-if="canLaunchApplication(project)" class="project-resource-link" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch ↗</a></div>
+            <div class="project-resource-actions"><ProjectResourceActions :project="project" /></div>
           </div>
         </article>
       </section>
@@ -260,7 +255,7 @@ function openProjectThumbnail(project) {
               </button>
               <a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a>
               <small v-if="project.date_year">{{ project.date_year }}</small>
-              <a v-if="canLaunchApplication(project)" class="project-resource-link" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch ↗</a>
+              <ProjectResourceActions :project="project" :show-view="false" />
             </article>
           </div>
         </section>

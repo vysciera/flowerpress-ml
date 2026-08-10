@@ -248,8 +248,12 @@ func (s *Store) BulkUpdateProjects(ids []int64, status, group string) ([]Project
 		return nil, errors.New("select at least one project")
 	}
 	status = strings.TrimSpace(status)
-	if status != "" && status != ProjectStatusDraft && status != ProjectStatusPublished && status != ProjectStatusUnlisted && status != ProjectStatusScheduled && status != ProjectStatusArchived {
-		return nil, errors.New("invalid project status")
+	if status != "" {
+		canonical, ok := CanonicalProjectStatus(status)
+		if !ok {
+			return nil, errors.New("invalid project status")
+		}
+		status = canonical
 	}
 	updated := make([]Project, 0, len(wanted))
 	for index := range s.database.Projects {

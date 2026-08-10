@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const ambientFlowers = ref([])
 const centerRotation = ref(0)
-const centerSpinMs = ref(510)
+const centerSpinMs = ref(780)
 const centerCanvas = ref(null)
 
 let spawnTimer = 0
@@ -58,7 +58,7 @@ function drawCenterFlower() {
 
 function spinCenter() {
   const direction = Math.random() < 0.5 ? -1 : 1
-  centerSpinMs.value = Math.round(between(2000, 2500))
+  centerSpinMs.value = Math.round(between(620, 940))
   centerRotation.value += direction * 360
 }
 
@@ -152,8 +152,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 </script>
-
-<!-- the flower doesn't actually do anything but spin, to be clear -->
 
 <template>
   <section class="flowers-page" aria-label="flowers">

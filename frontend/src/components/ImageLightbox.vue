@@ -1,4 +1,5 @@
 <script setup>
+import { humanBytes } from '../lib/format.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { changeImage, closeLightbox, lightbox, setMode, setZoom } from '../state/lightbox.js'
 
@@ -85,14 +86,6 @@ async function copyDeepLink() {
     copied.value = true
     window.setTimeout(() => { copied.value = false }, 1600)
   } catch { window.location.hash = current.value.deep_link.split('#')[1] || '' }
-}
-function humanBytes(value) {
-  const size = Number(value) || 0
-  if (!size) return ''
-  if (size < 1024) return `${size} B`
-  if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KB`
-  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(1)} MB`
-  return `${(size / 1024 ** 3).toFixed(2)} GB`
 }
 watch(() => lightbox.open, async (open) => {
   document.body.classList.toggle('lightbox-open', open)

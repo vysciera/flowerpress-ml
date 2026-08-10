@@ -1,6 +1,12 @@
 <script setup>
+import { changedFieldLabels, humanBytes } from '../lib/format.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
+import EditorPanel from '../components/forms/EditorPanel.vue'
+import AssetMetadataFields from '../components/forms/AssetMetadataFields.vue'
+import RelationshipsPanel from '../components/forms/RelationshipsPanel.vue'
+import ReviewLinksPanel from '../components/forms/ReviewLinksPanel.vue'
+import RevisionHistoryPanel from '../components/forms/RevisionHistoryPanel.vue'
 import AudioPlayer from '../components/AudioPlayer.vue'
 import ContactSheetWorkstation from '../components/ContactSheetWorkstation.vue'
 import ImageOrganizer from '../components/ImageOrganizer.vue'
@@ -8,13 +14,18 @@ import MarkdownEditor from '../components/MarkdownEditor.vue'
 import PreviewDialog from '../components/PreviewDialog.vue'
 import { api, apiUpload } from '../lib/api.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
+import { APPLICATION_STATUS_VALUES, PROJECT_STATUS_VALUES, joinHTTPURL, splitHTTPURL } from '../lib/resources.js'
 import { renderMarkdown, slugify } from '../lib/text.js'
+import { useFormSections } from '../composables/useFormSections.js'
+import { useProjectRevisions } from '../composables/useProjectRevisions.js'
+import { useUnsavedGuard } from '../composables/useUnsavedGuard.js'
 import { askConfirm } from '../state/confirm.js'
 import { openLightbox } from '../state/lightbox.js'
-import { navigate, navigationGuard, projectEditSlug, route, routeClick } from '../state/router.js'
+import { navigate, projectEditSlug, route, routeClick } from '../state/router.js'
 
 const editSlug = projectEditSlug(route.path)
 const editing = Boolean(editSlug)
+const projectAPIBase = editing ? `/api/projects/${encodeURIComponent(editSlug)}` : ''
 const initializing = ref(editing)
 const form = reactive({
   type: 'Collection', title: '', slug: '', date_year: '', description: '', text: '', status: 'Draft',
@@ -46,7 +57,7 @@ const libraryAssets = ref([])
 const assetLibraryOpen = ref(false)
 const assetLibraryFilter = ref('all')
 const allProjects = ref([])
-const revisions = ref([])
+const { revisions, loadRevisions } = useProjectRevisions(projectAPIBase, editing)
 const currentThumbnailURL = ref('')
 const currentThumbnailImage = ref(null)
 const thumbnailChoice = ref('')
@@ -59,20 +70,16 @@ const projectImagePickerOpen = ref(false)
 const projectEditorRef = ref(null)
 const revisionsOpen = ref(false)
 const distractionFree = ref(false)
-const collapsed = reactive({ identity: false, content: true, relationships: true, images: true, assets: true, reviewLinks: true })
+const { collapsed, toggleSection } = useFormSections({ identity: false, content: true, relationships: true, images: true, assets: true, reviewLinks: true })
 const contactSheetWorkstationOpen = ref(false)
 const imageOrganizerOpen = ref(false)
 const currentImagesCollapsed = ref(true)
-const reviewLinks = ref([])
-const reviewLabel = ref('')
-const reviewExpiresValue = ref(1)
-const reviewExpiresUnit = ref('days')
-const latestReviewURL = ref('')
 const error = ref('')
 const message = ref('')
 const loading = ref(false)
 const uploadProgress = ref(0)
 const dirty = ref(false)
+useUnsavedGuard(dirty, 'You have unsaved project changes that will be lost.')
 const autosavedAt = ref('')
 let autosaveTimer
 
@@ -119,16 +126,12 @@ const artifactMediaType = computed(() => form.artifact_subtype || 'image')
 const artifactLayoutClass = computed(() => form.artifact_layout === 'Stacked' ? 'artifact-layout-stacked' : 'artifact-layout-side-by-side')
 const applicationURLScheme = ref('https://')
 const applicationURLAddress = computed({
-  get: () => form.application_url.trim().replace(/^https?:\/\//i, ''),
-  set: (value) => {
-    const address = String(value || '').trim().replace(/^https?:\/\//i, '')
-    form.application_url = address ? `${applicationURLScheme.value}${address}` : ''
-  },
+  get: () => splitHTTPURL(form.application_url, applicationURLScheme.value).address,
+  set: (value) => { form.application_url = joinHTTPURL(applicationURLScheme.value, value) },
 })
 const applicationPreviewURL = computed(() => /^https?:\/\//i.test(form.application_url.trim()) ? form.application_url.trim() : '')
 function updateApplicationURLScheme() {
-  const address = applicationURLAddress.value
-  form.application_url = address ? `${applicationURLScheme.value}${address}` : ''
+  form.application_url = joinHTTPURL(applicationURLScheme.value, applicationURLAddress.value)
 }
 const assetUploadAccept = computed(() => {
   if (form.type !== 'Artifact') return '.zip,.mp3,.wav,.flac,.pdf,.odt,.txt,audio/mpeg,audio/wav,audio/flac,application/pdf,application/zip,text/plain'
@@ -261,11 +264,9 @@ function toLightboxItem(image) {
   }
 }
 function mark() { dirty.value = true }
-function toggleSection(name) { collapsed[name] = !collapsed[name] }
 watch(form, mark, { deep: true })
 watch(() => form.application_url, (url) => {
-  if (/^http:\/\//i.test(String(url || '').trim())) applicationURLScheme.value = 'http://'
-  else if (/^https:\/\//i.test(String(url || '').trim())) applicationURLScheme.value = 'https://'
+  applicationURLScheme.value = splitHTTPURL(url, applicationURLScheme.value).scheme
 })
 watch([existing, libraryImages, newImages], () => { syncImageSequence(); mark() }, { deep: true })
 watch([existingAssets, newAssets, thumbnailChoice, thumbnailFile], mark, { deep: true })
@@ -311,7 +312,6 @@ function assetPresentationOptions(asset) {
   if (format === 'pdf' || format === 'txt') return [{ value: 'inline', label: 'inline preview' }, { value: 'viewer', label: 'document viewer' }, { value: 'downloads', label: 'download only' }, { value: 'hidden', label: 'hidden attachment' }]
   return [{ value: 'downloads', label: 'download only' }, { value: 'hidden', label: 'hidden attachment' }]
 }
-function humanBytes(value) { const size = Number(value) || 0; if (!size) return ''; if (size < 1024) return `${size} B`; if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KB`; if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(1)} MB`; return `${(size / 1024 ** 3).toFixed(2)} GB` }
 
 async function loadSupportingData() {
   const [projectData, mediaData, assetData] = await Promise.all([
@@ -322,61 +322,6 @@ async function loadSupportingData() {
   allProjects.value = projectData.projects || []
   media.value = mediaData.media || []
   assetLibrary.value = assetData.assets || []
-}
-
-async function loadRevisions() {
-  if (!editing) return
-  try {
-    const data = await api(`/api/projects/${encodeURIComponent(editSlug)}/revisions`)
-    revisions.value = data.revisions || []
-  } catch {
-    revisions.value = []
-  }
-}
-
-async function loadReviewLinks() {
-  if (!editing) return
-  try { reviewLinks.value = (await api(`/api/projects/${encodeURIComponent(editSlug)}/review-links`)).review_links || [] }
-  catch { reviewLinks.value = [] }
-}
-async function createReviewLink() {
-  error.value = ''
-  latestReviewURL.value = ''
-  try {
-    const payload = {
-      label: reviewLabel.value,
-      expires_in: reviewExpiresUnit.value === 'never' ? 0 : Number(reviewExpiresValue.value) || 1,
-      expires_unit: reviewExpiresUnit.value,
-    }
-    const data = await api(`/api/projects/${encodeURIComponent(editSlug)}/review-links`, { method: 'POST', body: JSON.stringify(payload) })
-    latestReviewURL.value = new URL(data.url, window.location.origin).href
-    reviewLabel.value = ''
-    reviewExpiresValue.value = 1
-    reviewExpiresUnit.value = 'days'
-    await loadReviewLinks()
-  } catch (caught) { error.value = caught.message }
-}
-function validReviewDate(value) {
-  if (!value) return false
-  const date = new Date(value)
-  return Number.isFinite(date.getTime()) && date.getUTCFullYear() > 1
-}
-function formatReviewDate(value) {
-  return validReviewDate(value) ? new Date(value).toLocaleString() : ''
-}
-function reviewLinkState(link) {
-  if (validReviewDate(link.revoked_at)) return 'revoked'
-  if (validReviewDate(link.expires_at) && new Date(link.expires_at).getTime() <= Date.now()) return 'expired'
-  return 'active'
-}
-async function revokeReviewLink(link) {
-  if (!await askConfirm({ title: 'Revoke review link?', message: 'Anyone using this private URL will lose access immediately.', confirmLabel: 'revoke link', danger: true })) return
-  try { await api(`/api/projects/${encodeURIComponent(editSlug)}/review-links/${link.id}`, { method: 'DELETE' }); await loadReviewLinks() }
-  catch (caught) { error.value = caught.message }
-}
-async function copyReviewURL() {
-  if (!latestReviewURL.value) return
-  try { await navigator.clipboard.writeText(latestReviewURL.value); message.value = 'Review URL copied.' } catch { /* URL remains visible. */ }
 }
 
 async function maybeRestoreAutosave() {
@@ -442,7 +387,7 @@ async function load() {
       thumbnailChoice.value = selected ? `existing:${selected.id}` : (selectedMedia ? `media:${selectedMedia.id}` : (currentThumbnailURL.value ? 'preserve' : ''))
       ensureThumbnailChoice()
       syncImageSequence()
-      await Promise.all([loadRevisions(), loadReviewLinks()])
+      await loadRevisions()
     }
     await maybeRestoreAutosave()
     await nextTick()
@@ -471,10 +416,8 @@ function saveAutosave() {
 onMounted(async () => {
   await load()
   autosaveTimer = window.setInterval(saveAutosave, 2500)
-  navigationGuard.value = () => dirty.value ? 'You have unsaved project changes that will be lost.' : ''
 })
 onBeforeUnmount(() => {
-  navigationGuard.value = null
   window.clearInterval(autosaveTimer)
   newImages.value.forEach((item) => URL.revokeObjectURL(item.preview))
   newAssets.value.forEach((item) => item.preview && URL.revokeObjectURL(item.preview))
@@ -963,7 +906,7 @@ function revisionChanges(revision) {
     ['thumbnail', snapshot.thumbnail_url || snapshot.image_url || '', previewThumbnail.value?.url || ''],
     ['files', JSON.stringify((snapshot.assets || []).map((asset) => [asset.id, asset.title, asset.display_mode, asset.download_enabled])), JSON.stringify([...existingAssets.value.filter((asset) => asset.keep !== false), ...libraryAssets.value, ...newAssets.value].map((asset) => [asset.id || asset.source_key || asset.localID, asset.title, asset.display_mode, asset.download_enabled]))],
   ]
-  return fields.filter(([, left, right]) => left !== right).map(([label]) => label)
+  return changedFieldLabels(fields)
 }
 
 async function restoreRevision(revision) {
@@ -1025,7 +968,7 @@ async function restoreRevision(revision) {
                   <input v-model="applicationURLAddress" type="text" inputmode="url" maxlength="2040" placeholder="flowers.example.com">
                 </span>
               </label>
-              <label>runtime state<select v-model="form.application_status"><option value="online">online</option><option value="starting">starting</option><option value="offline">offline</option><option value="unavailable">unavailable</option></select></label>
+              <label>runtime state<select v-model="form.application_status"><option v-for="status in APPLICATION_STATUS_VALUES" :key="status" :value="status">{{ status }}</option></select></label>
               <small>The deployment reference and state are manual in this first pass. The public URL is the only value visitors need to launch the application.</small>
             </section>
             <section class="project-setup-block project-setup-thumbnail">
@@ -1055,7 +998,7 @@ async function restoreRevision(revision) {
             <section class="project-setup-block project-setup-publication">
               <h3>publication</h3>
               <label>publication state
-                <select v-model="form.status"><option>Draft</option><option>Published</option><option>Unlisted</option><option>Scheduled</option><option>Archived</option></select>
+                <select v-model="form.status"><option v-for="status in PROJECT_STATUS_VALUES" :key="status" :value="status">{{ status }}</option></select>
               </label>
               <label v-if="form.status === 'Scheduled'">publish at<input v-model="form.publish_at" type="datetime-local" required></label>
               <small>Unlisted projects remain available by direct URL. Archived projects are omitted from the primary archive.</small>
@@ -1079,9 +1022,7 @@ async function restoreRevision(revision) {
           </div>
         </section>
 
-        <section class="editor-panel editor-panel--wide identity-description-panel">
-          <header><span>02</span><div><h2>identity / description</h2><p>Title, date, archive placement, and optional descriptive text.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.identity" :aria-label="collapsed.identity ? 'expand identity and description' : 'collapse identity and description'" @click="toggleSection('identity')">{{ collapsed.identity ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.identity" class="editor-panel-body identity-description-body">
+        <EditorPanel class="editor-panel--wide identity-description-panel" number="02" title="identity / description" description="Title, date, archive placement, and optional descriptive text." :collapsed="collapsed.identity" collapse-label="identity and description" body-class="identity-description-body" @toggle="toggleSection('identity')">
           <div v-if="form.type === 'Artifact'" class="artifact-editor-card">
             <div class="artifact-editor-register">
               <div class="artifact-editor-register-value"><span>artifact</span><strong>{{ form.artifact_subtype }}</strong></div>
@@ -1105,17 +1046,14 @@ async function restoreRevision(revision) {
             <div><strong>contact sheet</strong><small>Preview and export saved collection images from the workstation.</small></div>
             <button type="button" @click="contactSheetWorkstationOpen = true">workstation</button>
           </div>
-          </div>
-        </section>
+        </EditorPanel>
 
         <section v-if="form.type !== 'Artifact'" class="editor-panel editor-panel--wide content-editor-panel" :class="{ 'distraction-free-editor': distractionFree }">
           <header><span>03</span><div><h2>content</h2><p>Expanded archive Markdown, stable internal links, alignment blocks, and authored page breaks are rendered in the reading view.</p></div><div class="panel-header-actions"><button type="button" @click="distractionFree = !distractionFree">{{ distractionFree ? 'exit focus' : 'focus editor' }}</button><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.content" :aria-label="collapsed.content ? 'expand content' : 'collapse content'" @click="toggleSection('content')">{{ collapsed.content ? '▸' : '▾' }}</button></div></header>
           <div v-show="!collapsed.content || distractionFree" class="editor-panel-body"><div class="editor-field"><span class="editor-field-label">content</span><MarkdownEditor ref="projectEditorRef" v-model="form.text" :rows="distractionFree ? 38 : 24" aria-label="Project text" :internal-links="relationOptions" :allow-page-break="form.type === 'Document'" allow-image-insert @insert-image="projectImagePickerOpen = true" /></div></div>
         </section>
 
-        <section v-if="form.type !== 'Artifact' || form.artifact_subtype === 'image'" class="editor-panel editor-panel--wide image-editor-panel">
-          <header><span>05</span><div><h2>images</h2><p>{{ form.type === 'Artifact' ? 'Attach up to three images for a single, diptych, or triptych study.' : 'Order images, edit metadata and focal points, reuse media, and select the project thumbnail.' }}</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.images" :aria-label="collapsed.images ? 'expand images' : 'collapse images'" @click="toggleSection('images')">{{ collapsed.images ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.images" class="editor-panel-body">
+        <EditorPanel v-if="form.type !== 'Artifact' || form.artifact_subtype === 'image'" class="editor-panel--wide image-editor-panel" number="05" title="images" :description="form.type === 'Artifact' ? 'Attach up to three images for a single, diptych, or triptych study.' : 'Order images, edit metadata and focal points, reuse media, and select the project thumbnail.'" :collapsed="collapsed.images" @toggle="toggleSection('images')">
 
           <section v-if="totalImages" class="image-fieldset current-images-section">
             <header class="current-images-header"><strong>current images</strong><div><button type="button" @click="imageOrganizerOpen = true">organize</button><button type="button" class="section-collapse-arrow" :aria-expanded="!currentImagesCollapsed" :aria-label="currentImagesCollapsed ? 'expand current images' : 'collapse current images'" @click="currentImagesCollapsed = !currentImagesCollapsed">{{ currentImagesCollapsed ? '▸' : '▾' }}</button></div></header>
@@ -1165,12 +1103,9 @@ async function restoreRevision(revision) {
           </div>
 
 
-          </div>
-        </section>
+        </EditorPanel>
 
-        <section v-if="form.type !== 'Artifact' || form.artifact_subtype !== 'image'" class="editor-panel editor-panel--wide asset-editor-panel">
-          <header><span>06</span><div><h2>files & audio</h2><p>{{ form.type === 'Artifact' ? 'Attach one audio or file object. Use a dedicated thumbnail as its cover or icon; otherwise favicon.ico is used.' : 'Host ZIP, MP3, WAV, FLAC, PDF, ODT, and UTF-8 TXT resources. ODT and ZIP remain download-only.' }}</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.assets" :aria-label="collapsed.assets ? 'expand files' : 'collapse files'" @click="toggleSection('assets')">{{ collapsed.assets ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.assets" class="editor-panel-body">
+        <EditorPanel v-if="form.type !== 'Artifact' || form.artifact_subtype !== 'image'" class="editor-panel--wide asset-editor-panel" number="06" title="files & audio" :description="form.type === 'Artifact' ? 'Attach one audio or file object. Use a dedicated thumbnail as its cover or icon; otherwise favicon.ico is used.' : 'Host ZIP, MP3, WAV, FLAC, PDF, ODT, and UTF-8 TXT resources. ODT and ZIP remain download-only.'" :collapsed="collapsed.assets" collapse-label="files" @toggle="toggleSection('assets')">
           <div class="asset-source-actions">
             <label class="asset-upload-control">{{ form.type !== 'Artifact' ? 'add files' : (form.artifact_subtype === 'audio' ? 'add audio' : 'add file') }}<input type="file" :accept="assetUploadAccept" :multiple="form.type !== 'Artifact'" :disabled="form.type === 'Artifact' && artifactHasImages" @change="selectAssets"></label>
             <button type="button" :disabled="form.type === 'Artifact' && artifactHasImages" @click="assetLibraryOpen = !assetLibraryOpen">{{ assetLibraryOpen ? 'close existing media' : 'select existing media' }}</button>
@@ -1188,74 +1123,62 @@ async function restoreRevision(revision) {
           <div v-if="existingAssets.length || libraryAssets.length || newAssets.length" class="asset-manager">
             <article v-for="(asset, index) in existingAssets" :key="asset.id" :class="{ removed: asset.keep === false }">
               <div class="asset-summary"><strong>{{ asset.title || asset.original_name || 'untitled' }}</strong><small>{{ (asset.format || asset.kind).toUpperCase() }} · {{ humanBytes(asset.size_bytes) }} · {{ asset.processing_state }}<template v-if="asset.version_count"> · {{ asset.version_count }} prior version{{ asset.version_count === 1 ? '' : 's' }}</template></small><small v-if="asset.replacementFile">replacement queued: {{ asset.replacementFile.name }}</small></div>
-              <div class="asset-fields"><label>title<input v-model="asset.title" :disabled="asset.keep === false"></label><label>date<input v-model="asset.date" :disabled="asset.keep === false"></label><label>creator / credit<input v-model="asset.creator" :disabled="asset.keep === false"></label><label>presentation<select v-model="asset.display_mode" :disabled="asset.keep === false"><option v-for="mode in assetPresentationOptions(asset)" :key="mode.value" :value="mode.value">{{ mode.label }}</option></select></label><label class="span-two">description<textarea v-model="asset.description" rows="3" :disabled="asset.keep === false"></textarea></label><label><input v-model="asset.download_enabled" type="checkbox" :disabled="asset.keep === false">allow original download</label></div>
+              <AssetMetadataFields :asset="asset" :disabled="asset.keep === false" :presentation-options="assetPresentationOptions(asset)" />
               <div class="asset-actions"><label class="asset-replace-button" :class="{ disabled: asset.keep === false }">replace<input class="visually-hidden" type="file" :accept="assetUploadAccept" :disabled="asset.keep === false" @change="selectAssetReplacement(asset, $event)"></label><button v-if="asset.replacementFile" type="button" @click="clearAssetReplacement(asset)">cancel replacement</button><button type="button" :disabled="index === 0 || asset.keep === false" aria-label="Move file up" @click="moveExistingAsset(index, -1)">↑</button><button type="button" :disabled="index === existingAssets.length - 1 || asset.keep === false" aria-label="Move file down" @click="moveExistingAsset(index, 1)">↓</button><button type="button" @click="toggleExistingAsset(asset)">{{ asset.keep === false ? 'keep' : 'remove' }}</button></div>
               <AudioPlayer v-if="asset.kind === 'audio'" class="asset-editor-audio-player" :src="asset.replacementPreview || asset.playback_url || ''" :title="asset.title || asset.original_name || 'audio'" :duration="asset.duration_seconds" :waveform="asset.waveform_url || ''" />
             </article>
             <article v-for="(asset, index) in libraryAssets" :key="asset.source_key">
               <div class="asset-summary"><strong>{{ asset.title || asset.original_name || 'untitled' }}</strong><small>reused · {{ (asset.format || asset.kind).toUpperCase() }} · {{ humanBytes(asset.size_bytes) }}</small></div>
-              <div class="asset-fields"><label>title<input v-model="asset.title"></label><label>date<input v-model="asset.date"></label><label>creator / credit<input v-model="asset.creator"></label><label>presentation<select v-model="asset.display_mode"><option v-for="mode in assetPresentationOptions(asset)" :key="mode.value" :value="mode.value">{{ mode.label }}</option></select></label><label class="span-two">description<textarea v-model="asset.description" rows="3"></textarea></label><label><input v-model="asset.download_enabled" type="checkbox">allow original download</label></div>
+              <AssetMetadataFields :asset="asset" :presentation-options="assetPresentationOptions(asset)" />
               <div class="asset-actions"><button type="button" :disabled="index === 0" aria-label="Move reused file up" @click="moveLibraryAsset(index, -1)">↑</button><button type="button" :disabled="index === libraryAssets.length - 1" aria-label="Move reused file down" @click="moveLibraryAsset(index, 1)">↓</button><button type="button" @click="removeLibraryAsset(index)">remove</button></div>
               <AudioPlayer v-if="asset.kind === 'audio'" class="asset-editor-audio-player" :src="asset.playback_url || ''" :title="asset.title || asset.original_name || 'audio'" :duration="asset.duration_seconds" :waveform="asset.waveform_url || ''" />
             </article>
             <article v-for="(asset, index) in newAssets" :key="asset.localID">
               <div class="asset-summary"><strong>{{ asset.file.name }}</strong><small>{{ humanBytes(asset.file.size) }}</small></div>
-              <div class="asset-fields"><label>title<input v-model="asset.title" placeholder="defaults to original filename"></label><label>date<input v-model="asset.date"></label><label>creator / credit<input v-model="asset.creator"></label><label>presentation<select v-model="asset.display_mode"><option v-for="mode in assetPresentationOptions(asset)" :key="mode.value" :value="mode.value">{{ mode.label }}</option></select></label><label class="span-two">description<textarea v-model="asset.description" rows="3"></textarea></label><label><input v-model="asset.download_enabled" type="checkbox">allow original download</label></div>
+              <AssetMetadataFields :asset="asset" title-placeholder="defaults to original filename" :presentation-options="assetPresentationOptions(asset)" />
               <div class="asset-actions"><button type="button" :disabled="index === 0" aria-label="Move file up" @click="moveNewAsset(index, -1)">↑</button><button type="button" :disabled="index === newAssets.length - 1" aria-label="Move file down" @click="moveNewAsset(index, 1)">↓</button><button type="button" @click="removeNewAsset(index)">remove</button></div>
               <AudioPlayer v-if="asset.kind === 'audio'" class="asset-editor-audio-player" :src="asset.preview || ''" :title="asset.title || asset.original_name || 'audio'" />
             </article>
           </div>
-          </div>
-        </section>
+        </EditorPanel>
 
-        <section v-if="editing" class="editor-panel editor-panel--wide review-links-panel">
-          <header><span>07</span><div><h2>private review links</h2><p>Create revocable, optionally expiring access to drafts or other non-public project states.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.reviewLinks" :aria-label="collapsed.reviewLinks ? 'expand private review links' : 'collapse private review links'" @click="toggleSection('reviewLinks')">{{ collapsed.reviewLinks ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.reviewLinks" class="editor-panel-body">
-          <div class="review-link-create">
-            <label>label<input v-model="reviewLabel" placeholder="editor review"></label>
-            <label>expires in<input v-model.number="reviewExpiresValue" type="number" min="1" max="365" :disabled="reviewExpiresUnit === 'never'"></label>
-            <label>unit<select v-model="reviewExpiresUnit"><option value="hours">hours</option><option value="days">days</option><option value="weeks">weeks</option><option value="never">never</option></select></label>
-            <button type="button" @click="createReviewLink">create private URL</button>
-          </div>
-          <div v-if="latestReviewURL" class="generated-review-url"><input :value="latestReviewURL" readonly><button type="button" @click="copyReviewURL">copy</button></div>
-          <div class="review-link-list">
-            <article v-for="link in reviewLinks" :key="link.id">
-              <div>
-                <strong>{{ link.label || `review ${link.id}` }}</strong>
-                <small>created {{ formatReviewDate(link.created_at) }}<template v-if="validReviewDate(link.expires_at)"> · expires {{ formatReviewDate(link.expires_at) }}</template><template v-else> · no expiration</template></small>
-                <small v-if="validReviewDate(link.last_used)">last used {{ formatReviewDate(link.last_used) }}</small>
-              </div>
-              <span>{{ reviewLinkState(link) }}</span>
-              <button v-if="reviewLinkState(link) === 'active'" type="button" @click="revokeReviewLink(link)">revoke</button>
-            </article>
-            <p v-if="!reviewLinks.length">No private review links.</p>
-          </div>
-          </div>
-        </section>
+        <ReviewLinksPanel
+          v-if="editing"
+          class="editor-panel--wide"
+          :api-base="projectAPIBase"
+          number="07"
+          description="Create revocable, optionally expiring access to drafts or other non-public project states."
+          :collapsed="collapsed.reviewLinks"
+          @toggle="toggleSection('reviewLinks')"
+          @error="error = $event"
+          @message="message = $event"
+        />
 
-        <section class="editor-panel editor-panel--wide">
-          <header><span>08</span><div><h2>relationships</h2><p>Connect this project to a sequence, parent, or related resources.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.relationships" :aria-label="collapsed.relationships ? 'expand relationships' : 'collapse relationships'" @click="toggleSection('relationships')">{{ collapsed.relationships ? '▸' : '▾' }}</button></header>
-          <div v-show="!collapsed.relationships" class="editor-panel-body"><div class="form-grid relationship-grid">
-            <label>parent project<select v-model="form.parent_project_id"><option value="">none</option><option v-for="project in relationOptions" :key="project.id" :value="project.id">{{ project.title }}</option></select></label>
-            <label>previous project<select v-model="form.previous_project_id"><option value="">none</option><option v-for="project in relationOptions" :key="project.id" :value="project.id">{{ project.title }}</option></select></label>
-            <label>next project<select v-model="form.next_project_id"><option value="">none</option><option v-for="project in relationOptions" :key="project.id" :value="project.id">{{ project.title }}</option></select></label>
-            <label>related projects<select v-model="form.related_project_ids" multiple size="5"><option v-for="project in relationOptions" :key="project.id" :value="project.id">{{ project.title }}</option></select></label>
-            <label class="relationship-visibility-toggle"><input v-model="form.show_backlinks" type="checkbox"><span><strong>show “referenced by”</strong><small>Allow visitors to see projects that reference this project. The owner always sees the list.</small></span></label>
-          </div></div>
-        </section>
+        <RelationshipsPanel
+          class="editor-panel--wide"
+          :form="form"
+          :options="relationOptions"
+          number="08"
+          description="Connect this project to a sequence, parent, or related resources."
+          :collapsed="collapsed.relationships"
+          noun="project"
+          :related-size="5"
+          show-backlinks-toggle
+          @toggle="toggleSection('relationships')"
+        />
 
-        <section v-if="editing" class="editor-panel editor-panel--wide">
-          <header><span>09</span><div><h2>revision history</h2><p>Each saved update preserves the previous project state.</p></div></header>
-          <button type="button" @click="revisionsOpen = !revisionsOpen">{{ revisionsOpen ? 'hide revisions' : `show revisions (${revisions.length})` }}</button>
-          <div v-if="revisionsOpen" class="revision-list">
-            <article v-for="revision in revisions" :key="revision.id">
-              <div><strong>{{ revision.project.title }}</strong><small>{{ revision.label }} · {{ new Date(revision.created_at).toLocaleString() }}</small><small>differs in: {{ revisionChanges(revision).join(', ') || 'no current fields' }}</small></div>
-              <span>{{ revision.project.status }}</span>
-              <button type="button" @click="restoreRevision(revision)">restore</button>
-            </article>
-            <p v-if="!revisions.length">No saved revisions yet.</p>
-          </div>
-        </section>
+        <RevisionHistoryPanel
+          v-if="editing"
+          class="editor-panel--wide"
+          :revisions="revisions"
+          :changes="revisionChanges"
+          number="09"
+          description="Each saved update preserves the previous project state."
+          mode="button"
+          :open="revisionsOpen"
+          @toggle="revisionsOpen = !revisionsOpen"
+          @restore="restoreRevision"
+        />
 
       </div>
     </form>

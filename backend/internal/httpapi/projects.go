@@ -78,12 +78,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 			public = p.PublicPublished()
 		}
 		if !signedIn && public.PasswordProtected {
-			public.Text = ""
-			public.Images = nil
-			public.ImageURLs = nil
-			public.ApplicationID = ""
-			public.ApplicationURL = ""
-			public.ApplicationStatus = ""
+			public.RedactLockedContent()
 		}
 		projects = append(projects, public)
 	}
@@ -211,12 +206,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(display.PasswordHash) != "" && !owner && !review && !s.sessions.HasProjectAccess(r, p.ID) {
 		public := display.Public()
-		public.Text = ""
-		public.Images = nil
-		public.ImageURLs = nil
-		public.ApplicationID = ""
-		public.ApplicationURL = ""
-		public.ApplicationStatus = ""
+		public.RedactLockedContent()
 		writeJSON(w, http.StatusLocked, map[string]any{"message": "project password required", "password_required": true, "project": public, "redirected": redirected})
 		return
 	}
@@ -658,11 +648,11 @@ func projectFromForm(r *http.Request) (store.Project, error) {
 		return store.Project{}, err
 	}
 	if project.Type == store.ProjectTypeApplication {
-		switch project.ApplicationStatus {
-		case "":
+		if project.ApplicationStatus == "" {
 			project.ApplicationStatus = store.ApplicationStatusOffline
-		case store.ApplicationStatusOnline, store.ApplicationStatusStarting, store.ApplicationStatusOffline, store.ApplicationStatusUnavailable:
-		default:
+		} else if canonical, ok := store.CanonicalApplicationStatus(project.ApplicationStatus); ok {
+			project.ApplicationStatus = canonical
+		} else {
 			return store.Project{}, errors.New("application status must be online, starting, offline, or unavailable")
 		}
 		if project.ApplicationURL != "" {
@@ -703,37 +693,23 @@ func parseOptionalInt64(raw string) int64 {
 }
 
 func parseProjectType(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "article":
+	if strings.TrimSpace(raw) == "" {
 		return store.ProjectTypeArticle, nil
-	case "document":
-		return store.ProjectTypeDocument, nil
-	case "collection":
-		return store.ProjectTypeCollection, nil
-	case "artifact":
-		return store.ProjectTypeArtifact, nil
-	case "application":
-		return store.ProjectTypeApplication, nil
-	default:
-		return "", errors.New("project type must be Article, Document, Collection, Artifact, or Application")
 	}
+	if canonical, ok := store.CanonicalProjectType(raw); ok {
+		return canonical, nil
+	}
+	return "", errors.New("project type must be Article, Document, Collection, Artifact, or Application")
 }
 
 func parseProjectStatus(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "draft":
+	if strings.TrimSpace(raw) == "" {
 		return store.ProjectStatusDraft, nil
-	case "published":
-		return store.ProjectStatusPublished, nil
-	case "unlisted":
-		return store.ProjectStatusUnlisted, nil
-	case "scheduled":
-		return store.ProjectStatusScheduled, nil
-	case "archived":
-		return store.ProjectStatusArchived, nil
-	default:
-		return "", errors.New("status must be Draft, Published, Unlisted, Scheduled, or Archived")
 	}
+	if canonical, ok := store.CanonicalProjectStatus(raw); ok {
+		return canonical, nil
+	}
+	return "", errors.New("status must be Draft, Published, Unlisted, Scheduled, or Archived")
 }
 
 func parseCollectionView(raw string) (string, error) {
