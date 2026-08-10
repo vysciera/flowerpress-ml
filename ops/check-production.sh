@@ -8,9 +8,9 @@ set -a
 set +a
 
 message=""
-if ! curl --fail --silent --show-error --max-time 10 "${BASE_URL%/}/api/healthz" >/dev/null; then
+if ! curl --fail --silent --show-error --max-time 10 "${BASE_URL%/}/healthz" >/dev/null; then
   message="public health check failed for $BASE_URL"
-elif ! docker compose exec -T app wget -q -O - http://127.0.0.1:8080/api/readyz >/dev/null; then
+elif ! docker compose exec -T app wget -q -O - http://127.0.0.1:8080/readyz >/dev/null; then
   message="internal readiness check failed"
 elif ! docker compose exec -T app sh -c 'find /app/data/backups -mindepth 1 -maxdepth 1 -type d -name "neworigami-*" -mtime -2 -print -quit | grep -q .' >/dev/null 2>&1; then
   message="no verified local backup was created in the last 48 hours"

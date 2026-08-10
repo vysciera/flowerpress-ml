@@ -23,3 +23,36 @@ func TestSiteSettingsDefaultTitle(t *testing.T) {
 		t.Fatalf("default site title = %q", got)
 	}
 }
+
+func TestProjectIndexLayoutDefaultsAndPersists(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "neworigami.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if got := st.Settings().ProjectIndexLayout; got != "classic" {
+		t.Fatalf("default project index layout = %q", got)
+	}
+	settings, err := st.SaveProjectIndexLayout("contact-sheet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.ProjectIndexLayout != "contact-sheet" || st.Settings().ProjectIndexLayout != "contact-sheet" {
+		t.Fatalf("saved project index layout = %#v", settings)
+	}
+	settings, err = st.SaveProjectIndexLayout("visual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.ProjectIndexLayout != "visual" {
+		t.Fatalf("visual project index layout should persist, got %q", settings.ProjectIndexLayout)
+	}
+	settings, err = st.SaveProjectIndexLayout("not-a-layout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.ProjectIndexLayout != "classic" {
+		t.Fatalf("invalid project index layout should normalize to classic, got %q", settings.ProjectIndexLayout)
+	}
+}

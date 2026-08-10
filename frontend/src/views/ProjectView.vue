@@ -5,12 +5,16 @@ import AudioPlayer from '../components/AudioPlayer.vue'
 import AssetViewer from '../components/AssetViewer.vue'
 import ContactSheetWorkstation from '../components/ContactSheetWorkstation.vue'
 import { api } from '../lib/api.js'
-import { extractHeadings, renderMarkdown, splitMarkdownPages } from '../lib/text.js'
+import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
+import { articleImageReferences, extractHeadings, renderMarkdown, splitMarkdownPages } from '../lib/text.js'
 import { openLightbox } from '../state/lightbox.js'
-import { navigate, projectSlug, route, routeClick } from '../state/router.js'
+import { articleSlug, navigate, projectSlug, route, routeClick } from '../state/router.js'
 import { session } from '../state/session.js'
 
-const slug = projectSlug(route.path)
+const articleRoute = route.path.startsWith('/articles/')
+const slug = articleRoute ? articleSlug(route.path) : projectSlug(route.path)
+const resourceBase = articleRoute ? '/articles' : '/projects'
+const apiBase = articleRoute ? '/api/articles' : '/api/projects'
 const project = ref(null)
 const backlinks = ref([])
 const projectIndex = ref([])
@@ -30,9 +34,10 @@ const images = computed(() => project.value?.images?.length
 const imageCount = computed(() => images.value.length)
 const coverItem = computed(() => {
   if (project.value?.thumbnail_image?.url) return project.value.thumbnail_image
-  const url = project.value?.thumbnail_url || project.value?.image_url || images.value[0]?.url || ''
-  return images.value.find((image) => image.url === url) || (url ? { url, title: '', description: '', date: '', focal_x: 50, focal_y: 50 } : null)
+  const url = project.value?.thumbnail_url || project.value?.image_url || images.value[0]?.url || DEFAULT_IMAGE_URL
+  return images.value.find((image) => image.url === url) || { url, title: '', description: '', date: '', alt_text: project.value?.title || 'Flowerpress default image', focal_x: 50, focal_y: 50 }
 })
+const coverReferencedInline = computed(() => articleRoute && articleImageReferences(project.value?.text || '').includes(String(coverItem.value?.id || '')))
 const coverIndex = computed(() => images.value.findIndex((image) => String(image.id) === String(coverItem.value?.id) || image.url === coverItem.value?.url))
 const projectsByID = computed(() => new Map(projectIndex.value.map((item) => [item.id, item])))
 const related = computed(() => (project.value?.related_project_ids || []).map((id) => projectsByID.value.get(id)).filter(Boolean))
@@ -46,7 +51,28 @@ const currentPage = computed(() => {
   const requested = Number(new URLSearchParams(route.search).get('page') || 1)
   return Math.min(Math.max(1, Number.isFinite(requested) ? requested : 1), Math.max(1, articlePages.value.length))
 })
-const pagedArticle = computed(() => project.value?.type === 'Article' && project.value?.reading_mode !== 'Continuous' && articlePages.value.length > 1)
+const textualReading = computed(() => ['Article', 'Document'].includes(project.value?.type))
+const applicationReading = computed(() => project.value?.type === 'Application')
+const applicationLaunchable = computed(() => Boolean(project.value?.application_url))
+const applicationSlide = ref(0)
+const applicationSlides = computed(() => {
+  const result = []
+  const seen = new Set()
+  const add = (image) => {
+    if (!image?.url) return
+    const key = image.id ? `id:${image.id}` : `url:${image.url}`
+    if (seen.has(key) || result.some((item) => item.url === image.url)) return
+    seen.add(key)
+    result.push(image)
+  }
+  add(coverItem.value)
+  images.value.forEach(add)
+  return result
+})
+const applicationImageCount = computed(() => applicationSlides.value.length)
+const activeApplicationImage = computed(() => applicationSlides.value[applicationSlide.value] || coverItem.value)
+const articleReading = computed(() => articleRoute && project.value?.type === 'Article')
+const pagedArticle = computed(() => textualReading.value && project.value?.reading_mode !== 'Continuous' && articlePages.value.length > 1)
 const renderedText = computed(() => pagedArticle.value ? (articlePages.value[currentPage.value - 1] || '') : (project.value?.text || ''))
 const tableOfContents = computed(() => pagedArticle.value
   ? articlePages.value.flatMap((page, pageIndex) => extractHeadings(page).map((heading) => ({ ...heading, page: pageIndex + 1 })))
@@ -58,7 +84,7 @@ const artifactAsset = computed(() => artifactAudio.value || artifactDocument.val
 const artifactMediaType = computed(() => project.value?.artifact_subtype || (artifactAudio.value ? 'audio' : (artifactDocument.value ? 'file' : 'image')))
 const artifactTitle = computed(() => project.value?.title?.trim() || 'untitled')
 const artifactLayoutClass = computed(() => project.value?.artifact_layout === 'Stacked' ? 'artifact-layout-stacked' : 'artifact-layout-side-by-side')
-const artifactCover = computed(() => coverItem.value || { url: '/favicon.ico', poster_url: '/favicon.ico', alt_text: 'Flowerpress favicon', focal_x: 50, focal_y: 50 })
+const artifactCover = computed(() => coverItem.value || { url: DEFAULT_IMAGE_URL, poster_url: DEFAULT_IMAGE_URL, alt_text: 'Flowerpress default image', focal_x: 50, focal_y: 50 })
 const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false
 
 function imageAlt(image, index) { return image.alt_text || image.title || `${project.value.title} image ${index + 1}` }
@@ -127,7 +153,7 @@ async function load() {
     const suffix = reviewQuery.value ? `?review=${encodeURIComponent(reviewQuery.value)}` : ''
     const listingPromise = api(`/api/projects?limit=100${session.authenticated ? '&admin=1' : ''}`)
     try {
-      const data = await api(`/api/projects/${encodeURIComponent(slug)}${suffix}`, { cache: 'no-store' })
+      const data = await api(`${apiBase}/${encodeURIComponent(slug)}${suffix}`, { cache: 'no-store' })
       await applyProjectData(data)
     } catch (caught) {
       if (caught.status === 423 && caught.data?.project) {
@@ -145,7 +171,7 @@ async function unlock() {
   unlocking.value = true
   error.value = ''
   try {
-    const data = await api(`/api/projects/${encodeURIComponent(slug)}/unlock`, { method: 'POST', body: JSON.stringify({ password: password.value }) })
+    const data = await api(`${apiBase}/${encodeURIComponent(slug)}/unlock`, { method: 'POST', body: JSON.stringify({ password: password.value }) })
     await applyProjectData(data)
     password.value = ''
   } catch (caught) { error.value = caught.message }
@@ -153,6 +179,19 @@ async function unlock() {
 }
 function prev() { if (imageCount.value) slide.value = (slide.value - 1 + imageCount.value) % imageCount.value }
 function next() { if (imageCount.value) slide.value = (slide.value + 1) % imageCount.value }
+function previousApplicationImage() {
+  if (applicationImageCount.value > 1) applicationSlide.value = (applicationSlide.value - 1 + applicationImageCount.value) % applicationImageCount.value
+}
+function nextApplicationImage() {
+  if (applicationImageCount.value > 1) applicationSlide.value = (applicationSlide.value + 1) % applicationImageCount.value
+}
+function openApplicationImage() {
+  const item = activeApplicationImage.value
+  if (!item) return
+  const index = images.value.findIndex((image) => String(image.id) === String(item.id) || image.url === item.url)
+  if (index >= 0) openAt(index)
+  else openLightbox([item], 0, project.value.title)
+}
 function openCover() {
   if (!coverItem.value) return
   if (coverIndex.value >= 0) openAt(coverIndex.value)
@@ -162,7 +201,7 @@ function openCover() {
 async function validateReviewAccess() {
   if (!reviewQuery.value || !project.value || session.authenticated) return
   try {
-    await api(`/api/projects/${encodeURIComponent(slug)}?review=${encodeURIComponent(reviewQuery.value)}`, { cache: 'no-store' })
+    await api(`${apiBase}/${encodeURIComponent(slug)}?review=${encodeURIComponent(reviewQuery.value)}`, { cache: 'no-store' })
   } catch {
     project.value = null
     locked.value = false
@@ -191,7 +230,7 @@ onBeforeUnmount(() => {
   <section class="reading-page">
     
     <template v-if="project && locked">
-      <div class="page-tools"><a href="/projects" @click="routeClick($event, '/projects')">← back to projects</a></div>
+      <div class="page-tools"><a :href="resourceBase" @click="routeClick($event, resourceBase)">← back to {{ articleRoute ? 'articles' : 'projects' }}</a></div>
       <section class="project-lock-panel">
         <header><h1>{{ project.title }}</h1><i v-if="project.date_year">{{ project.date_year }}</i></header>
         <p>This project is password protected.</p>
@@ -202,15 +241,24 @@ onBeforeUnmount(() => {
     </template>
     <template v-else-if="project">
       <div class="page-tools">
-        <a href="/projects" @click="routeClick($event, '/projects')">← back to projects</a>
+        <a :href="resourceBase" @click="routeClick($event, resourceBase)">← back to {{ articleRoute ? 'articles' : 'projects' }}</a>
         <a v-if="session.authenticated" :href="project.edit_url" @click="routeClick($event, project.edit_url)">edit</a>
       </div>
-      <header class="reading-header project-reading-header">
+      <header v-if="articleReading" class="article-reader-header article-reader-header--public">
+        <span class="project-type-mark project-type-mark--article article-reader-kicker">article</span>
+        <h1>{{ project.title }}</h1>
+        <div class="article-reader-meta">
+          <time v-if="project.date_year">{{ project.date_year }}</time>
+          <span v-if="pagedArticle">page {{ currentPage }} of {{ articlePages.length }}</span>
+        </div>
+        <div v-if="project.description?.trim()" class="article-reader-deck markdown-body" v-html="renderMarkdown(project.description)"></div>
+      </header>
+      <header v-else class="reading-header project-reading-header">
         <div><u>{{ project.title }}</u><i v-if="project.date_year">{{ project.date_year }}</i></div>
         <span v-if="pagedArticle" class="project-page-position">page {{ currentPage }} of {{ articlePages.length }}</span>
         <span class="project-type-mark" :class="`project-type-mark--${project.type.toLowerCase()}`">{{ project.type }}</span>
       </header>
-      <p v-if="parent" class="project-parent">part of <a :href="parent.link_url" @click="routeClick($event, parent.link_url)">{{ parent.title }}</a></p>
+      <p v-if="parent" class="project-parent" :class="{ 'article-reader-parent': articleReading }">part of <a :href="parent.link_url" @click="routeClick($event, parent.link_url)">{{ parent.title }}</a></p>
 
       <section v-if="project.type === 'Artifact'" class="artifact-reading artifact-object-view">
         <dl class="artifact-register artifact-register--identity"><div><dt>artifact</dt><dd>{{ artifactMediaType }}</dd></div><div><dt>title</dt><dd>{{ artifactTitle }}</dd></div><div><dt>date</dt><dd>{{ project.date_year || '—' }}</dd></div></dl>
@@ -224,7 +272,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else-if="artifactMediaType === 'file' && artifactDocument">
             <button type="button" class="artifact-document-button" @click="openArtifactDocument">
-              <img class="artifact-document-icon" :src="coverItem ? imageURL(artifactCover, true) : '/favicon.ico'" :alt="coverItem?.alt_text || artifactTitle">
+              <img class="artifact-document-icon" :src="coverItem ? imageURL(artifactCover, true) : DEFAULT_IMAGE_URL" :alt="coverItem?.alt_text || artifactTitle">
             </button>
           </template>
           <figure v-else v-for="(image, index) in artifactImages" :id="`image-${image.id}`" :key="image.id || image.url" class="artifact-study-image">
@@ -236,14 +284,33 @@ onBeforeUnmount(() => {
         <a v-if="artifactAsset?.download_enabled && artifactAsset?.download_url" class="artifact-download-link" :href="assetURL(artifactAsset.download_url)">download link</a>
       </section>
 
-      <div v-else class="article-reading-layout" :class="{ 'without-toc': project.type !== 'Article' || !tableOfContents.length }">
-        <aside v-if="project.type === 'Article' && tableOfContents.length" class="article-toc"><details :open="tableOfContents.length < 8"><summary>contents</summary><ol><li v-for="item in tableOfContents" :key="`${item.page}-${item.id}`" :class="`toc-level-${item.level}`"><a :href="pageURL(item.page, item.id)" @click="openHeading(item, $event)">{{ item.text }}</a><small v-if="pagedArticle">{{ item.page }}</small></li></ol></details></aside>
-        <div class="article-reading-main">
-          <article class="reading-copy">
-            <button v-if="coverItem" class="thumbnail-button cover-float" type="button" @click="openCover">
+      <section v-else-if="applicationReading" class="application-project">
+        <div class="application-stage">
+          <div v-if="activeApplicationImage" class="application-preview-shell">
+            <button type="button" class="thumbnail-button application-preview-image" @click="openApplicationImage"><img :src="imageURL(activeApplicationImage)" :srcset="activeApplicationImage.srcset || undefined" :alt="activeApplicationImage.alt_text || activeApplicationImage.title || project.title" :style="focalStyle(activeApplicationImage)"></button>
+            <template v-if="applicationImageCount > 1">
+              <button type="button" class="application-slide-arrow application-slide-arrow--previous" aria-label="Previous application image" @click="previousApplicationImage">‹</button>
+              <button type="button" class="application-slide-arrow application-slide-arrow--next" aria-label="Next application image" @click="nextApplicationImage">›</button>
+            </template>
+          </div>
+          <div class="application-launch-panel">
+            <span class="application-runtime-state" :data-state="project.application_status || 'offline'">{{ project.application_status || 'offline' }}</span>
+            <div v-if="project.description?.trim()" class="markdown-body application-description" v-html="renderMarkdown(project.description)"></div>
+            <a v-if="applicationLaunchable" class="application-launch-button" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch application ↗</a>
+            <span v-else class="application-launch-button is-disabled">application unavailable</span>
+          </div>
+        </div>
+        <article class="reading-copy application-copy"><div class="markdown-body" v-html="renderMarkdown(project.text, { images })"></div></article>
+      </section>
+
+      <div v-else class="article-reading-layout" :class="{ 'without-toc': !textualReading || !tableOfContents.length, 'article-reading-layout--reader': articleReading }">
+        <aside v-if="textualReading && tableOfContents.length" class="article-toc" :class="{ 'article-reader-toc': articleReading }"><details :open="tableOfContents.length < 8"><summary>contents</summary><ol><li v-for="item in tableOfContents" :key="`${item.page}-${item.id}`" :class="`toc-level-${item.level}`"><a :href="pageURL(item.page, item.id)" @click="openHeading(item, $event)">{{ item.text }}</a><small v-if="pagedArticle">{{ item.page }}</small></li></ol></details></aside>
+        <div class="article-reading-main" :class="{ 'article-reader-main': articleReading }">
+          <article class="reading-copy" :class="{ 'article-reader-copy': articleReading }">
+            <button v-if="coverItem && !coverReferencedInline" class="thumbnail-button" :class="articleReading ? 'article-reader-cover-button' : 'cover-float'" type="button" @click="openCover">
               <img :src="imageURL(coverItem)" :srcset="coverItem.srcset || undefined" :alt="coverItem.alt_text || coverItem.title || project.title" :style="focalStyle(coverItem)"><span v-if="coverItem.animated" class="animated-media-badge">animated</span>
             </button>
-            <div class="markdown-body" v-html="renderMarkdown(renderedText)"></div>
+            <div class="markdown-body" v-html="renderMarkdown(renderedText, { images })"></div>
           </article>
           <nav v-if="pagedArticle" class="article-pagination" aria-label="Article pages"><button type="button" :disabled="currentPage <= 1" @click="goToPage(currentPage - 1)">← previous page</button><span>{{ currentPage }} / {{ articlePages.length }}</span><button type="button" :disabled="currentPage >= articlePages.length" @click="goToPage(currentPage + 1)">next page →</button></nav>
         </div>
@@ -303,7 +370,7 @@ onBeforeUnmount(() => {
     </template>
     <section v-else class="empty-state">
       <span class="info-icon">i</span><h1>Nothing here!</h1><p>Agent of the wasteland, aren't we?</p>
-      <p v-if="error && error !== 'not found'">{{ error }}</p><a class="primary-button" href="/projects" @click="routeClick($event, '/projects')">browse projects</a>
+      <p v-if="error && error !== 'not found'">{{ error }}</p><a class="primary-button" :href="resourceBase" @click="routeClick($event, resourceBase)">browse {{ articleRoute ? 'articles' : 'projects' }}</a>
     </section>
     <AssetViewer :asset="assetViewer" :review="reviewQuery" @close="assetViewer = null" />
     <ContactSheetWorkstation v-if="contactSheetWorkstationOpen && project && project.type === 'Collection'" :project-slug="slug" :project-title="project.title" @close="contactSheetWorkstationOpen = false" />

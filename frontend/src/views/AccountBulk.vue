@@ -2,19 +2,25 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api } from '../lib/api.js'
+import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { askConfirm } from '../state/confirm.js'
 import { routeClick } from '../state/router.js'
 
 const loading = ref(true)
-const projects = ref([])
+const records = ref([])
 const media = ref([])
 const selectedProjects = ref([])
+const selectedArticles = ref([])
 const selectedMedia = ref([])
 const projectBulk = reactive({ status: '', group: '', delete: false })
+const articleBulk = reactive({ status: '', delete: false })
 const mediaBulk = reactive({ title: '', alt_text: '', regenerate: false, delete_unused: false })
 const error = ref('')
 const message = ref('')
+const projects = computed(() => records.value.filter((item) => item.type !== 'Article'))
+const articles = computed(() => records.value.filter((item) => item.type === 'Article'))
 const projectSelectionLabel = computed(() => `${selectedProjects.value.length} / ${projects.value.length} selected`)
+const articleSelectionLabel = computed(() => `${selectedArticles.value.length} / ${articles.value.length} selected`)
 const mediaSelectionLabel = computed(() => `${selectedMedia.value.length} / ${media.value.length} selected`)
 
 async function load() {
@@ -24,7 +30,7 @@ async function load() {
       api('/api/projects?admin=1&limit=100'),
       api('/api/media'),
     ])
-    projects.value = projectData.projects || []
+    records.value = projectData.projects || []
     media.value = mediaData.media || []
   } catch (caught) {
     error.value = caught.message
@@ -33,15 +39,22 @@ async function load() {
   }
 }
 function selectAllProjects() { selectedProjects.value = projects.value.map((project) => project.id) }
+function selectAllArticles() { selectedArticles.value = articles.value.map((article) => article.id) }
 function selectAllMedia() { selectedMedia.value = media.value.map((asset) => asset.id) }
-async function applyProjects() {
+
+async function applyResourceBulk(kind) {
+  const isArticle = kind === 'article'
+  const selection = isArticle ? selectedArticles : selectedProjects
+  const bulk = isArticle ? articleBulk : projectBulk
+  const noun = isArticle ? 'article' : 'project'
   error.value = ''
   message.value = ''
-  if (projectBulk.delete) {
+  if (bulk.delete) {
+    const count = selection.value.length
     const confirmed = await askConfirm({
-      title: `Delete ${selectedProjects.value.length} selected project${selectedProjects.value.length === 1 ? '' : 's'}?`,
-      message: 'Projects, revisions, private links, and unreferenced attached files will be permanently removed. This cannot be undone from the bulk editor.',
-      confirmLabel: 'delete selected projects',
+      title: `Delete ${count} selected ${noun}${count === 1 ? '' : 's'}?`,
+      message: `${isArticle ? 'Articles' : 'Projects'}, revisions, private links, and unreferenced attached files will be permanently removed. This cannot be undone from the bulk editor.`,
+      confirmLabel: `delete selected ${noun}${count === 1 ? '' : 's'}`,
       danger: true,
     })
     if (!confirmed) return
@@ -49,11 +62,11 @@ async function applyProjects() {
   try {
     const data = await api('/api/projects/bulk', {
       method: 'POST',
-      body: JSON.stringify({ ids: selectedProjects.value, ...projectBulk }),
+      body: JSON.stringify({ ids: selection.value, status: bulk.status, group: isArticle ? '' : bulk.group, delete: bulk.delete }),
     })
-    message.value = projectBulk.delete ? `${data.deleted || 0} project${data.deleted === 1 ? '' : 's'} deleted.` : data.message
-    selectedProjects.value = []
-    projectBulk.delete = false
+    message.value = bulk.delete ? `${data.deleted || 0} ${noun}${data.deleted === 1 ? '' : 's'} deleted.` : `${selection.value.length} ${noun}${selection.value.length === 1 ? '' : 's'} updated.`
+    selection.value = []
+    bulk.delete = false
     await load()
   } catch (caught) {
     error.value = caught.message
@@ -103,8 +116,7 @@ onMounted(load)
         <div class="bulk-record-list bulk-project-records">
           <label v-for="project in projects" :key="project.id" :class="{ selected: selectedProjects.includes(project.id) }">
             <input v-model="selectedProjects" type="checkbox" :value="project.id">
-            <img v-if="project.thumbnail_url" :src="project.thumbnail_url" :alt="project.thumbnail_image?.alt_text || ''">
-            <span v-else class="bulk-empty-thumbnail">○</span>
+            <img :src="project.thumbnail_url || project.image_url || DEFAULT_IMAGE_URL" :alt="project.thumbnail_image?.alt_text || project.title || ''">
             <span><strong>{{ project.title }}</strong><small>{{ project.status }} · {{ project.type }} · {{ project.group || 'ungrouped' }}</small><small>{{ project.link_url }}</small></span>
           </label>
         </div>
@@ -114,12 +126,31 @@ onMounted(load)
             <label>shared group<input v-model="projectBulk.group" :disabled="projectBulk.delete" placeholder="blank preserves current"></label>
           </div>
           <label class="bulk-danger-option"><input v-model="projectBulk.delete" type="checkbox"> delete selected projects</label>
-          <button type="button" :class="{ 'danger-button': projectBulk.delete }" :disabled="!selectedProjects.length" @click="applyProjects">{{ projectBulk.delete ? 'review deletion' : `apply to ${selectedProjects.length} projects` }}</button>
+          <button type="button" :class="{ 'danger-button': projectBulk.delete }" :disabled="!selectedProjects.length" @click="applyResourceBulk('project')">{{ projectBulk.delete ? 'review deletion' : `apply to ${selectedProjects.length} projects` }}</button>
         </div>
       </section>
 
       <section class="bulk-studio-panel">
-        <header><div><span>02</span><h2>image media</h2></div><small>{{ mediaSelectionLabel }}</small></header>
+        <header><div><span>02</span><h2>articles</h2></div><small>{{ articleSelectionLabel }}</small></header>
+        <div class="bulk-toolbar"><button type="button" @click="selectAllArticles">select all</button><button type="button" @click="selectedArticles = []">clear selection</button></div>
+        <div class="bulk-record-list bulk-project-records">
+          <label v-for="article in articles" :key="article.id" :class="{ selected: selectedArticles.includes(article.id) }">
+            <input v-model="selectedArticles" type="checkbox" :value="article.id">
+            <img :src="article.thumbnail_url || article.image_url || DEFAULT_IMAGE_URL" :alt="article.thumbnail_image?.alt_text || article.title || ''">
+            <span><strong>{{ article.title }}</strong><small>{{ article.status }} · Article</small><small>{{ article.link_url }}</small></span>
+          </label>
+        </div>
+        <div class="bulk-action-dock">
+          <div class="form-grid">
+            <label>publication state<select v-model="articleBulk.status" :disabled="articleBulk.delete"><option value="">unchanged</option><option>Draft</option><option>Published</option><option>Unlisted</option><option>Scheduled</option><option>Archived</option></select></label>
+          </div>
+          <label class="bulk-danger-option"><input v-model="articleBulk.delete" type="checkbox"> delete selected articles</label>
+          <button type="button" :class="{ 'danger-button': articleBulk.delete }" :disabled="!selectedArticles.length" @click="applyResourceBulk('article')">{{ articleBulk.delete ? 'review deletion' : `apply to ${selectedArticles.length} articles` }}</button>
+        </div>
+      </section>
+
+      <section class="bulk-studio-panel">
+        <header><div><span>03</span><h2>image media</h2></div><small>{{ mediaSelectionLabel }}</small></header>
         <div class="bulk-toolbar"><button type="button" @click="selectAllMedia">select all</button><button type="button" @click="selectedMedia = []">clear selection</button></div>
         <div class="bulk-record-list media bulk-media-records">
           <label v-for="asset in media" :key="asset.id" :class="{ selected: selectedMedia.includes(asset.id) }">

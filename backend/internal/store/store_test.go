@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
@@ -33,7 +34,7 @@ func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Public().LinkURL != "/projects/field-notes" {
+	if created.Public().LinkURL != "/articles/field-notes" {
 		t.Fatalf("unexpected link: %#v", created.Public())
 	}
 	if created.Public().Images[0].Title != "untitled" {
@@ -69,7 +70,7 @@ func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if generated.ResourceName != "without-slug" || generated.Public().LinkURL != "/projects/without-slug" {
+	if generated.ResourceName != "without-slug" || generated.Public().LinkURL != "/articles/without-slug" {
 		t.Fatalf("generated resource link = %#v", generated.Public())
 	}
 	collision, err := st.CreateProject(Project{Title: "Without Slug", Description: "Second", Text: "Body", Type: ProjectTypeArticle, Status: ProjectStatusPublished, Images: []ProjectImage{{Path: "projects/d.png"}}})
@@ -83,7 +84,7 @@ func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if renamed.Public().LinkURL != "/projects/renamed-resource" {
+	if renamed.Public().LinkURL != "/articles/renamed-resource" {
 		t.Fatalf("renamed resource = %#v", renamed.Public())
 	}
 	if old, redirected, err := st.ProjectBySlug("without-slug"); err != nil || !redirected || old.ID != generated.ID {
@@ -179,5 +180,100 @@ func TestAudioViewerPresentationNormalizesToInline(t *testing.T) {
 	asset.Normalize()
 	if asset.DisplayMode != AssetDisplayInline {
 		t.Fatalf("audio display mode = %q, want %q", asset.DisplayMode, AssetDisplayInline)
+	}
+}
+
+func TestProjectRedirectMayBeDiscardedOnRename(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "database.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	created, err := st.CreateProject(Project{Title: "First Name", Text: "Body", Type: ProjectTypeArticle, Status: ProjectStatusPublished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Public().LinkURL != "/articles/first-name" {
+		t.Fatalf("initial route = %q", created.Public().LinkURL)
+	}
+
+	updated, err := st.UpdateProjectWithRedirect(created.ID, Project{Title: "Second Name", Text: "Body", Type: ProjectTypeArticle, Status: ProjectStatusPublished}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Public().LinkURL != "/articles/second-name" {
+		t.Fatalf("updated route = %q", updated.Public().LinkURL)
+	}
+	if _, _, err := st.ProjectBySlug("first-name"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("discarded route should be unavailable, got %v", err)
+	}
+}
+
+func TestExhibitionRedirectMayBePreservedOrDiscarded(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "database.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	created, err := st.SaveExhibition(Exhibition{Title: "First Exhibition", Slug: "first-exhibition", Status: ProjectStatusPublished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preserved, err := st.SaveExhibitionWithRedirect(Exhibition{ID: created.ID, Title: "Second Exhibition", Slug: "second-exhibition", Status: ProjectStatusPublished}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, redirected, err := st.ExhibitionBySlugWithRedirect("first-exhibition", false); err != nil || !redirected {
+		t.Fatalf("preserved exhibition route = redirected %v err %v", redirected, err)
+	}
+	if _, err := st.SaveExhibitionWithRedirect(Exhibition{ID: preserved.ID, Title: "Third Exhibition", Slug: "third-exhibition", Status: ProjectStatusPublished}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.ExhibitionBySlugWithRedirect("second-exhibition", false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("discarded exhibition route should be unavailable, got %v", err)
+	}
+	if _, redirected, err := st.ExhibitionBySlugWithRedirect("first-exhibition", false); err != nil || !redirected {
+		t.Fatalf("older preserved exhibition route should remain, redirected %v err %v", redirected, err)
+	}
+}
+
+func TestExhibitionCurationAndReviewLinks(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "database.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	project, err := st.CreateProject(Project{Title: "Curated Work", Type: ProjectTypeCollection, Status: ProjectStatusPublished})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exhibition, err := st.SaveExhibition(Exhibition{
+		Title: "Curated Show", Slug: "curated-show", Status: ProjectStatusDraft,
+		CuratedProjectIDs: []int64{project.ID, project.ID},
+		Items:             []ExhibitionItem{{ProjectID: project.ID, ImageID: "image-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exhibition.CuratedProjectIDs) != 1 || exhibition.CuratedProjectIDs[0] != project.ID {
+		t.Fatalf("curated project ids = %#v", exhibition.CuratedProjectIDs)
+	}
+
+	token := "exhibition-review-token"
+	link, err := st.CreateExhibitionReviewLink(exhibition.ID, "editor", HashReviewToken(token), time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ValidateExhibitionReviewToken(exhibition.ID, token) {
+		t.Fatal("expected exhibition review token to validate")
+	}
+	if err := st.RevokeExhibitionReviewLink(exhibition.ID, link.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st.ValidateExhibitionReviewToken(exhibition.ID, token) {
+		t.Fatal("revoked exhibition review token still validates")
 	}
 }

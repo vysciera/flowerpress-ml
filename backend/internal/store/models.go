@@ -50,6 +50,7 @@ type ProjectImage struct {
 	AltText          string            `json:"alt_text,omitempty"`
 	FocalX           float64           `json:"focal_x,omitempty"`
 	FocalY           float64           `json:"focal_y,omitempty"`
+	ArticleLayout    string            `json:"article_layout,omitempty"`
 	Width            int               `json:"width,omitempty"`
 	Height           int               `json:"height,omitempty"`
 	SizeBytes        int64             `json:"size_bytes,omitempty"`
@@ -77,6 +78,7 @@ type PublicProjectImage struct {
 	AltText          string            `json:"alt_text,omitempty"`
 	FocalX           float64           `json:"focal_x,omitempty"`
 	FocalY           float64           `json:"focal_y,omitempty"`
+	ArticleLayout    string            `json:"article_layout,omitempty"`
 	Width            int               `json:"width,omitempty"`
 	Height           int               `json:"height,omitempty"`
 	SizeBytes        int64             `json:"size_bytes,omitempty"`
@@ -115,6 +117,9 @@ type Project struct {
 	ReadingMode           string              `json:"reading_mode,omitempty"`
 	ArtifactLayout        string              `json:"artifact_layout,omitempty"`
 	ArtifactSubtype       string              `json:"artifact_subtype,omitempty"`
+	ApplicationID         string              `json:"application_id,omitempty"`
+	ApplicationURL        string              `json:"application_url,omitempty"`
+	ApplicationStatus     string              `json:"application_status,omitempty"`
 	HideArtifactImageInfo bool                `json:"hide_artifact_image_info,omitempty"`
 	HideBacklinks         bool                `json:"hide_backlinks,omitempty"`
 	ParentProjectID       int64               `json:"parent_project_id,omitempty"`
@@ -153,6 +158,9 @@ type PublicProject struct {
 	ReadingMode           string               `json:"reading_mode"`
 	ArtifactLayout        string               `json:"artifact_layout"`
 	ArtifactSubtype       string               `json:"artifact_subtype"`
+	ApplicationID         string               `json:"application_id,omitempty"`
+	ApplicationURL        string               `json:"application_url,omitempty"`
+	ApplicationStatus     string               `json:"application_status,omitempty"`
 	ShowArtifactImageInfo bool                 `json:"show_artifact_image_info"`
 	ShowBacklinks         bool                 `json:"show_backlinks"`
 	ParentProjectID       int64                `json:"parent_project_id,omitempty"`
@@ -298,6 +306,10 @@ func publicDerivatives(items []ImageDerivative) ([]ImageDerivative, string) {
 func (p Project) Public() PublicProject {
 	p.normalize()
 	key := p.ResourceKey()
+	publicBase := "/projects/"
+	if p.Type == ProjectTypeArticle {
+		publicBase = "/articles/"
+	}
 	images := make([]PublicProjectImage, 0, len(p.Images))
 	imageURLs := make([]string, 0, len(p.Images))
 	for _, image := range p.Images {
@@ -308,10 +320,10 @@ func (p Project) Public() PublicProject {
 		sources, srcset := publicDerivatives(image.Derivatives)
 		images = append(images, PublicProjectImage{
 			ID: image.ID, URL: url, Title: image.Title, Description: image.Description, Date: image.Date,
-			AltText: image.AltText, FocalX: image.FocalX, FocalY: image.FocalY, Width: image.Width, Height: image.Height,
+			AltText: image.AltText, FocalX: image.FocalX, FocalY: image.FocalY, ArticleLayout: image.ArticleLayout, Width: image.Width, Height: image.Height,
 			SizeBytes: image.SizeBytes, ProcessingStatus: image.ProcessingStatus, SHA256: image.SHA256,
 			ColorProfile: image.ColorProfile, CapturedAt: image.CapturedAt, Camera: image.Camera, Lens: image.Lens, Exposure: image.Exposure, ISO: image.ISO, Sources: sources, SrcSet: srcset,
-			DeepLink: "/projects/" + key + "#image-" + image.ID, Animated: image.Animated, FrameCount: image.FrameCount, DurationMS: image.DurationMS, PosterURL: publicUploadURL(image.PosterPath),
+			DeepLink: publicBase + key + "#image-" + image.ID, Animated: image.Animated, FrameCount: image.FrameCount, DurationMS: image.DurationMS, PosterURL: publicUploadURL(image.PosterPath),
 		})
 		imageURLs = append(imageURLs, url)
 	}
@@ -321,7 +333,7 @@ func (p Project) Public() PublicProject {
 	}
 	var thumbnailImage *PublicProjectImage
 	if thumbnailURL != "" {
-		thumbnailImage = &PublicProjectImage{URL: thumbnailURL, ID: "thumbnail", DeepLink: "/projects/" + key}
+		thumbnailImage = &PublicProjectImage{URL: thumbnailURL, ID: "thumbnail", DeepLink: publicBase + key}
 		for index := range images {
 			if (p.ThumbnailImageID != "" && images[index].ID == p.ThumbnailImageID) || (p.ThumbnailImageID == "" && images[index].URL == thumbnailURL) {
 				copy := images[index]
@@ -338,11 +350,11 @@ func (p Project) Public() PublicProject {
 		ID: p.ID, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title,
 		DateYear: p.DateYear, Description: p.Description, Text: p.Text,
 		Type: p.Type, Status: p.Status, PublishAt: p.PublishAt, SortOrder: p.SortOrder, Group: p.Group,
-		CollectionView: p.CollectionView, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, ShowArtifactImageInfo: !p.HideArtifactImageInfo, ShowBacklinks: !p.HideBacklinks, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID,
+		CollectionView: p.CollectionView, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, ApplicationID: p.ApplicationID, ApplicationURL: p.ApplicationURL, ApplicationStatus: p.ApplicationStatus, ShowArtifactImageInfo: !p.HideArtifactImageInfo, ShowBacklinks: !p.HideBacklinks, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID,
 		NextProjectID: p.NextProjectID, RelatedProjectIDs: append([]int64(nil), p.RelatedProjectIDs...),
 		URLHistory: append([]string(nil), p.SlugHistory...), PasswordProtected: strings.TrimSpace(p.PasswordHash) != "",
 		PasswordHint: p.PasswordHint,
-		LinkURL:      "/projects/" + key, EditURL: "/projects/" + key + "/edit", ImageURL: thumbnailURL,
+		LinkURL:      publicBase + key, EditURL: publicBase + key + "/edit", ImageURL: thumbnailURL,
 		ThumbnailURL: thumbnailURL, ThumbnailImage: thumbnailImage, ImageURLs: imageURLs, Images: images, Assets: assets,
 		WorkingChanges: p.WorkingCopy && p.PublishedVersion != nil,
 		CreatedAt:      p.CreatedAt, UpdatedAt: p.UpdatedAt,
@@ -360,7 +372,7 @@ func imageIDForPath(path string) string {
 
 func (p *Project) normalize() bool {
 	changed := false
-	if p.Type != ProjectTypeArticle && p.Type != ProjectTypeCollection && p.Type != ProjectTypeArtifact {
+	if p.Type != ProjectTypeArticle && p.Type != ProjectTypeDocument && p.Type != ProjectTypeCollection && p.Type != ProjectTypeArtifact && p.Type != ProjectTypeApplication {
 		p.Type = ProjectTypeArticle
 		changed = true
 	}
@@ -398,6 +410,22 @@ func (p *Project) normalize() bool {
 		changed = true
 	}
 	p.Group = strings.TrimSpace(p.Group)
+	p.ApplicationID = strings.TrimSpace(p.ApplicationID)
+	p.ApplicationURL = strings.TrimSpace(p.ApplicationURL)
+	p.ApplicationStatus = strings.ToLower(strings.TrimSpace(p.ApplicationStatus))
+	if p.Type == ProjectTypeApplication {
+		switch p.ApplicationStatus {
+		case ApplicationStatusOnline, ApplicationStatusStarting, ApplicationStatusOffline, ApplicationStatusUnavailable:
+		default:
+			p.ApplicationStatus = ApplicationStatusOffline
+			changed = true
+		}
+	} else if p.ApplicationID != "" || p.ApplicationURL != "" || p.ApplicationStatus != "" {
+		p.ApplicationID = ""
+		p.ApplicationURL = ""
+		p.ApplicationStatus = ""
+		changed = true
+	}
 
 	seenIDs := make(map[string]struct{}, len(p.Images)+len(p.ImagePaths)+1)
 	images := make([]ProjectImage, 0, len(p.Images)+len(p.ImagePaths)+1)
@@ -436,6 +464,12 @@ func (p *Project) normalize() bool {
 		}
 		if image.FocalY <= 0 || image.FocalY > 100 {
 			image.FocalY = 50
+		}
+		image.ArticleLayout = strings.ToLower(strings.TrimSpace(image.ArticleLayout))
+		switch image.ArticleLayout {
+		case "left", "right", "wide", "full", "center":
+		default:
+			image.ArticleLayout = "center"
 		}
 		if image.ProcessingStatus == "" {
 			image.ProcessingStatus = "ready"

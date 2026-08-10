@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"neworigami/internal/auth"
+	"neworigami/internal/devseed"
 	"neworigami/internal/httpapi"
 	"neworigami/internal/store"
 )
@@ -102,12 +103,13 @@ func main() {
 		fatal(logger, "APP_ENV must be development, test, or production")
 	}
 	production := appEnv == "production"
-	addr := env("ADDR", ":8080")
+	addr := firstConfigured(os.Getenv("HTTP_ADDR"), os.Getenv("ADDR"), ":8080")
 	baseURL := strings.TrimSpace(os.Getenv("BASE_URL"))
 	siteAddress := strings.TrimSpace(os.Getenv("SITE_ADDRESS"))
 	secret := os.Getenv("SESSION_SECRET")
 	setupToken := os.Getenv("SETUP_TOKEN")
 	cookieSecure := mustBoolEnv(logger, "COOKIE_SECURE", production)
+	trustProxy := mustBoolEnv(logger, "TRUST_PROXY", false)
 
 	if production {
 		if len(secret) < 32 {
@@ -117,12 +119,16 @@ func main() {
 		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
 			fatal(logger, "BASE_URL must be an HTTPS origin without a path, query, or fragment")
 		}
-		if siteAddress == "" || strings.Contains(siteAddress, "://") || strings.ContainsAny(siteAddress, "/?#") {
-			fatal(logger, "SITE_ADDRESS must contain only the deployed hostname")
-		}
-		siteURL, err := url.Parse("https://" + siteAddress)
-		if err != nil || siteURL.Hostname() == "" || !strings.EqualFold(siteURL.Hostname(), parsed.Hostname()) {
-			fatal(logger, "SITE_ADDRESS must match the hostname in BASE_URL")
+		// SITE_ADDRESS is retained for the bundled standalone Caddy deployment,
+		// but a runtime manager such as Microgarden only needs BASE_URL.
+		if siteAddress != "" {
+			if strings.Contains(siteAddress, "://") || strings.ContainsAny(siteAddress, "/?#") {
+				fatal(logger, "SITE_ADDRESS must contain only the deployed hostname when configured")
+			}
+			siteURL, err := url.Parse("https://" + siteAddress)
+			if err != nil || siteURL.Hostname() == "" || !strings.EqualFold(siteURL.Hostname(), parsed.Hostname()) {
+				fatal(logger, "SITE_ADDRESS must match the hostname in BASE_URL when configured")
+			}
 		}
 		if !cookieSecure {
 			fatal(logger, "COOKIE_SECURE must be true in production")
@@ -162,6 +168,17 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
+	devSeedUser := mustBoolEnv(logger, "DEV_SEED_USER", false)
+	if devSeedUser {
+		if appEnv != "development" {
+			fatal(logger, "DEV_SEED_USER may only be enabled when APP_ENV=development")
+		}
+		_, created, err := devseed.EnsureDevUser(st)
+		if err != nil {
+			fatal(logger, fmt.Sprintf("seed development user: %v", err))
+		}
+		logger.Info("development user ready", "username", devseed.Username, "created", created)
+	}
 	if production && st.UserCount() == 0 && len(setupToken) < 24 {
 		fatal(logger, "SETUP_TOKEN must contain at least 24 characters until the first owner account is created")
 	}
@@ -187,6 +204,7 @@ func main() {
 		MaxAssetBytes:         maxAssetBytes,
 		LastFMAPIKey:          strings.TrimSpace(os.Getenv("LASTFM_API_KEY")),
 		LastFMUserAgent:       firstConfigured(strings.TrimSpace(os.Getenv("LASTFM_USER_AGENT")), "neworigami/"+version+" ("+baseURL+")"),
+		TrustProxy:            trustProxy,
 	}, st, sessions)
 
 	httpServer := &http.Server{
@@ -203,7 +221,7 @@ func main() {
 
 	errorsChannel := make(chan error, 1)
 	go func() {
-		logger.Info("neworigami listening", "address", addr, "data_dir", dataDir, "database", databasePath, "version", version, "commit", commit)
+		logger.Info("neworigami listening", "address", addr, "data_dir", dataDir, "database", databasePath, "version", version, "commit", commit, "trust_proxy", trustProxy)
 		errorsChannel <- httpServer.ListenAndServe()
 	}()
 
@@ -219,6 +237,7 @@ func main() {
 		}
 		return
 	}
+	server.BeginShutdown()
 	cancelBackups()
 	shutdownContext, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

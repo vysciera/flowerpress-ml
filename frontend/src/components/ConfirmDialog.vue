@@ -40,7 +40,10 @@ function keydown(event) {
       <p>{{ confirmState.message }}</p>
       <div class="dialog-actions">
         <button type="button" @click="resolveConfirm(false)">cancel</button>
-        <button type="button" :class="{ 'danger-button': confirmState.danger }" @click="resolveConfirm(true)">
+        <button v-if="confirmState.alternateLabel" type="button" @click="resolveConfirm(confirmState.alternateValue)">
+          {{ confirmState.alternateLabel }}
+        </button>
+        <button type="button" :class="{ 'danger-button': confirmState.danger }" @click="resolveConfirm(confirmState.confirmValue)">
           {{ confirmState.confirmLabel }}
         </button>
       </div>

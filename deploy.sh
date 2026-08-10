@@ -94,7 +94,7 @@ if ! wait_for_health; then
   exit 1
 fi
 
-if ! docker compose exec -T app wget -q -O - http://127.0.0.1:8080/api/readyz >/dev/null; then
+if ! docker compose exec -T app wget -q -O - http://127.0.0.1:8080/readyz >/dev/null; then
   echo "deep readiness check failed" >&2
   rollback
   exit 1
@@ -105,7 +105,7 @@ docker compose up -d caddy
 
 tries=0
 while [ "$tries" -lt 20 ]; do
-  if curl --fail --silent --show-error --max-time 10 "${BASE_URL%/}/api/healthz" >/dev/null; then
+  if curl --fail --silent --show-error --max-time 10 "${BASE_URL%/}/healthz" >/dev/null; then
     echo "neworigami is ready: $APP_IMAGE"
     exit 0
   fi

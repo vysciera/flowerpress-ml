@@ -1,0 +1,135 @@
+# Image organization, recovery, and deployment revision
+
+This revision consolidates collection sequencing and strengthens the single-user deployment workflow.
+
+- PDF page inspection now resolves `PDFINFO_BIN`, Homebrew paths, and standard Linux paths. Docker sets the Poppler executable explicitly.
+- The first-run profile workspace has larger inner and outer spacing so its controls no longer collide with the containing panels.
+- Contact-sheet workstations recover saved collection images from the project API when prop data is not yet available. The sequence list now populates reliably, with additional preview/export spacing.
+- Waveform hover and focus states use a very light translucent gray rather than the global black button hover.
+- The supplied TEOD image is the default multi-resolution favicon. First-run registration accepts an optional, validated `favicon.ico`, which is persisted with uploads and included in site archives.
+- Saved current images begin collapsed. Their cards no longer expose select, drag, or numeric position controls.
+- The old image sort toolbar has been replaced by an `organize` workstation with selectable thumbnails, drag ordering, title/date/reverse sorting, and a live sequence preview.
+- Embedded capture-date and camera/lens controls now use a dedicated, cleaner metadata panel.
+- The account dashboard now includes a server-local backup panel with create/update and restore actions. Local restores run the normal verification and derivative-repair workflow.
+- Site administration links now appear in the requested paired order.
+- Disk, restore, and backup sizes are displayed as KB, MB, or GB where appropriate.
+
+The default public favicon remains available even when the owner does not upload a custom icon during setup.
+
+## Recovery/profile and contact-sheet correction
+
+- Centered the recovery stage within the authenticated header width and kept the recovery-key confirmation on one aligned line.
+- Converted first-run setup panels, controls, previews, and actions to dotted framing.
+- Increased the profile stage's outer and inner padding.
+- Moved custom favicon selection from account registration to the profile stage and added a live preview of the currently active favicon.
+- Added an authenticated favicon update endpoint while retaining the bundled TEOD icon as the default.
+- Prevented contact-sheet sequence rows from overlapping the saved-preset panel.
+- Removed browser-local contact-sheet export history and moved JPEG/PDF actions to a dedicated far-right export footer.
+- Contact-sheet JPEGs are now composed onto the requested Letter/A4/A3 portrait or landscape page canvas, so preview orientation and export orientation match.
+- Added regression coverage for authenticated favicon updates and contact-sheet page orientation.
+
+## Recovery, archive import, and image organization update
+
+- Restored the visible recovery-key confirmation checkbox and enforced dotted first-run borders.
+- Added first-run archive import to the environment-readiness stage using the existing protected restore endpoint.
+- Unified existing, reused, and newly uploaded project images under the same collapsible current-images manager.
+- Removed per-image position and arrow controls from project creation/editing and routed sequencing through the organizer workstation.
+- Added persisted cross-source image sequence metadata so organizer order is preserved across existing, library, and new uploads.
+- Changed account archive delivery to a verified ZIP attachment with an explicit filename, size, binary disposition, and no-sniff/no-store headers.
+- Added regression coverage for new-upload sequencing and ZIP archive delivery.
+
+## Upload/saving garden and first-run polish
+
+- Removed the first-run stage rules above and beneath the account/recovery/profile/environment breadcrumb.
+- Normalized the four deployment-summary cells to match the readiness cards.
+- Added a global upload/save overlay with a randomly growing flower garden and progress indicator.
+- Added a waveform-styled, keyboard-accessible volume control shared by all custom audio players.
+
+## First-run, upload, audio, dashboard, and garden refinement
+
+- Restored complete dotted framing around first-run setup panels while leaving the setup breadcrumb with only a dotted rule beneath it.
+- Added a short reveal delay and minimum display duration to the uploading/saving garden overlay to avoid abrupt flashes.
+- Changed the operation progress indicator and audio volume fill to solid black.
+- Added draft, unlisted, archived, and exhibition quantities to site-administration links.
+- Simplified the garden introduction and aligned the garden description with the seed generator at the top of the page.
+
+## Transmission and operation refinements
+
+- Normalized empty transmission collections in both the API and Vue views so fresh installations cannot render-crash on missing weekly, MOTD, or history arrays.
+- Expanded the scroll laboratory with metadata ordering, custom tokens, six motion models, precise speed and cycle controls, shuffle-bag rotation, MOTD behavior, rule geometry, hover treatments, and link styles.
+- Restored the descriptive site-administration cards while retaining transmissions and scroll laboratory entries.
+- Replaced the archive filename field with a small download prompt and a timestamped `flowerpress-hh-mm-ss-ddmmyyyy.zip` fallback.
+- Removed artificial upload-completion timing and the progress bar; the 5:4 operation garden now grows flowers only for the real operation lifetime.
+
+## Rolling weekly showcase and transmission interaction
+
+- Replaced the implicit `user.getWeeklyTrackChart` request with `user.getTopTracks`, using `period=7day`, `limit=17`, and `page=1`.
+- Updated the weekly parser for the `toptracks.track` payload, including `artist.name`, weekly rank, and play count.
+- Made the scrolling field and fixed Last.fm anchor invert independently on hover.
+- Reordered the transmissions workspace so diagnostics, public mode, weekly showcase, and MOTDs precede recent scrobbles.
+- Added an accessible collapse/expand control for populated recent-scrobble results.
+
+## Final interface wrap-up
+
+- Removed House graph zoom controls and wheel zoom; panning and reset-position remain.
+- Replaced the exhibition information symbol with a half-filled square mark.
+- Enlarged Artifact hosts to twice the visual size of their satellites and assigned satellites distinct elliptical orbital radii and speeds.
+- Streamlined project create/edit setup into a full-width type/view section followed by publication and routing sections.
+- Moved Artifact subtype selection directly below the project-type selector.
+- Removed implicit label nesting around Markdown editors so editor interaction no longer activates the heading toolbar button.
+- Centered Artifact audio controls, placed volume on its own row, and omitted empty Artifact description boxes.
+
+## Final media-library cleanup
+
+- Limited Current Images inversion to its header.
+- Tightened spacing between project editor sections.
+- Moved Relationships beneath Private Review Links.
+- Added reusable project-file selection with format filtering.
+- Removed the global uploading/saving overlay and project-save flash.
+- Added the dashboard `houses` statistic for whole-word occurrences in authored site content.
+
+## House orbital systems and dashboard refinement
+
+- Replaced the inline House editor with a draggable floating dashboard divided into global orbit, artifact orbit, satellite orbit, binary-system, and node-card boards.
+- Added live orbital previews with explicit save/discard behavior.
+- Added global artifact and satellite defaults, a reset-all-to-global action, motion scale down to 0.1x, pause, reduced-motion override, trail controls, and depth/occlusion controls.
+- Added per-artifact and per-satellite orbital editors with exact object selection, presets, elliptical path controls, trails, and depth.
+- Added explicit binary-system creation/removal and a dedicated binary configuration board with independent member distances from the barycenter.
+- Binary-system satellites now orbit the shared system barycenter rather than each artifact independently.
+- Added synthetic binary-system nodes and draggable system cards containing both artifact cards and the combined satellite roster.
+- Reworked full orbit paths as unfilled dotted circumference segments and split paths/trails into foreground/background rendering layers.
+- Added draggable House node cards and retained button-only `[+]` / `[-]` magnification without scroll-wheel zoom.
+- Artifact association headings now read `satellites`.
+- House title overrides are explicit; otherwise project-title changes continue to flow into House nodes and cards.
+
+## House graph/dashboard separation and nested satellite controls
+
+- Split House into `HouseView.vue`, `HouseGraph.vue`, and `HouseDashboard.vue`.
+- Isolated the graph's `requestAnimationFrame` clock from dashboard controls so animation no longer pauses while editing native form controls.
+- Nested satellite orbit editors under single-Artifact and binary-system boards.
+- Added named binary systems and persisted names on mirrored member settings.
+- Added horizontal and vertical satellite barycenter offsets for both single-Artifact and binary-system satellites.
+- Removed global path visibility; path visibility is authored per system or satellite.
+
+## House smooth depth and barycenter controls
+
+- Replaced threshold-based foreground/background switching with continuous depth appearance and a crossfade between rear and front rendering layers.
+- Applied the same smooth depth treatment to Artifacts, satellites, binary-system markers, complete orbital paths, and trail segments.
+- Added horizontal and vertical barycenter offsets to single Artifact orbits and binary-system outer orbits.
+- Added binary inner eccentricity so both Artifact members can follow circular or elliptical paths around their shared barycenter.
+- Extended House orbital persistence and tests for the new geometry fields.
+
+## House archive portability
+
+- Site archive manifests now use content-export version 6.
+- Account and server-local site archives include House node-card overrides, hidden association preferences, global orbital defaults, per-Artifact and per-satellite orbital configurations, named binary systems, barycenter offsets, and binary inner eccentricity.
+- Restoring a version-6 archive replaces the destination House configuration with the exported configuration.
+- Version-5 and older archives remain compatible and leave any destination House configuration unchanged because those archive formats did not contain House settings.
+- Added store-level export/restore round-trip coverage and ZIP-manifest version coverage.
+
+## Fixed House scale, wider audio cards, and layout portability
+
+- The public House topology is now fixed at 50% scale and no longer exposes zoom controls or graph panning; node information cards remain draggable.
+- Media Library audio entries use a wider card grid so the complete waveform/time/volume player remains inside each card.
+- Site archive manifests now use content-export version 7 and carry the selected public Projects index layout explicitly as `project_index_layout`, in addition to the normalized site-settings snapshot.
+- Restoring version-7 archives restores the exported Projects index layout; earlier archives continue to normalize the layout stored in their site settings.

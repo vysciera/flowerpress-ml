@@ -5,12 +5,12 @@ install:
 
 dev:
 	@set -e; \
-	(cd backend && $(MAKE) run) & backend_pid=$$!; \
+	(cd backend && $(MAKE) run-dev) & backend_pid=$$!; \
 	trap 'kill $$backend_pid 2>/dev/null || true' EXIT INT TERM; \
 	cd frontend && npm run dev
 
 dev-backend:
-	cd backend && $(MAKE) run
+	cd backend && $(MAKE) run-dev
 
 dev-frontend:
 	cd frontend && npm run dev

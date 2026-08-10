@@ -36,8 +36,9 @@ export async function navigate(path, { replace = false, bypassGuard = false } = 
       if (!leave) return
     }
   }
-  if (replace) history.replaceState({}, '', path)
-  else history.pushState({}, '', path)
+  const from = `${route.path}${route.search}`
+  if (replace) history.replaceState({ ...(history.state || {}), from }, '', path)
+  else history.pushState({ from }, '', path)
   syncRoute()
   window.scrollTo({ top: 0 })
 }
@@ -53,8 +54,18 @@ export function projectSlug(path) {
   return match && match[1] !== 'new' ? decodeURIComponent(match[1]) : null
 }
 
+export function articleSlug(path) {
+  const match = path.match(/^\/articles\/([^/]+)\/?$/)
+  return match && match[1] !== 'new' ? decodeURIComponent(match[1]) : null
+}
+
 export function projectEditSlug(path) {
   const match = path.match(/^\/projects\/([^/]+)\/edit\/?$/)
+  return match ? decodeURIComponent(match[1]) : null
+}
+
+export function articleEditSlug(path) {
+  const match = path.match(/^\/articles\/([^/]+)\/edit\/?$/)
   return match ? decodeURIComponent(match[1]) : null
 }
 

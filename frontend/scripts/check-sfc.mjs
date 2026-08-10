@@ -9,6 +9,13 @@ const sourceRoot = path.join(frontendRoot, 'src')
 const vueFiles = []
 const jsFiles = [path.join(frontendRoot, 'vite.config.js')]
 
+let vueCompiler = null
+try {
+  vueCompiler = await import('@vue/compiler-sfc')
+} catch (error) {
+  if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+}
+
 function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const item = path.join(dir, entry.name)
@@ -58,6 +65,18 @@ for (const file of jsFiles) {
 
 for (const file of vueFiles) {
   const source = fs.readFileSync(file, 'utf8')
+  if (vueCompiler) {
+    const parsed = vueCompiler.parse(source, { filename: file })
+    for (const error of parsed.errors) errors.push(`${file}: ${error.message || error}`)
+    if (parsed.descriptor.template) {
+      const compiled = vueCompiler.compileTemplate({
+        source: parsed.descriptor.template.content,
+        filename: file,
+        id: `check-${path.basename(file)}`
+      })
+      for (const error of compiled.errors) errors.push(`${file}: ${error.message || error}`)
+    }
+  }
   const script = source.match(/<script\s+setup(?:\s+[^>]*)?>([\s\S]*?)<\/script>/)?.[1] || ''
   parseJavaScript(script, file)
   checkImports(script, file)

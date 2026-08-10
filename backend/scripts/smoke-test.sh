@@ -9,7 +9,7 @@ curl -fsS -c "$COOKIE_JAR" "$BASE_URL/api/session" >/dev/null
 CSRF="$(awk '$6 == "neworigami_csrf" { print $7 }' "$COOKIE_JAR")"
 [ -n "$CSRF" ] || { echo "CSRF cookie missing" >&2; exit 1; }
 
-curl -fsS "$BASE_URL/api/healthz"
+curl -fsS "$BASE_URL/healthz"
 printf '\n'
-curl -fsS "$BASE_URL/api/readyz"
+curl -fsS "$BASE_URL/readyz"
 printf '\nSmoke test passed.\n'

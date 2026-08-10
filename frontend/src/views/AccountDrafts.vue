@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api } from '../lib/api.js'
+import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { routeClick } from '../state/router.js'
 
 const drafts = ref([])
@@ -35,7 +36,7 @@ onMounted(async () => {
       </section>
       <section v-else class="draft-list" aria-label="Draft projects">
         <article v-for="project in drafts" :key="project.id" class="draft-row">
-          <img :src="project.thumbnail_url || project.image_url" alt="">
+          <img :src="project.thumbnail_url || project.image_url || DEFAULT_IMAGE_URL" alt="">
           <div><a :href="project.link_url" @click="routeClick($event, project.link_url)"><u>{{ project.title }}</u></a><small>{{ project.type }} · {{ project.date_year }}</small></div>
           <p>{{ project.description }}</p>
           <div class="draft-actions"><a :href="project.link_url" @click="routeClick($event, project.link_url)">preview</a><a :href="project.edit_url" @click="routeClick($event, project.edit_url)">edit</a></div>

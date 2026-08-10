@@ -27,6 +27,9 @@ func (s *Server) studioRoutes() {
 	s.mux.HandleFunc("GET /api/settings", s.publicSettings)
 	s.mux.HandleFunc("GET /api/account/settings/site", s.requireUser(s.getSiteSettings))
 	s.mux.HandleFunc("PUT /api/account/settings/site", s.requireCSRF(s.requireUser(s.updateSiteSettings)))
+	s.mux.HandleFunc("PUT /api/account/settings/project-index-layout", s.requireCSRF(s.requireUser(s.updateProjectIndexLayout)))
+	s.mux.HandleFunc("GET /api/account/contact-sheet-presets", s.requireUser(s.getContactSheetPresets))
+	s.mux.HandleFunc("PUT /api/account/contact-sheet-presets", s.requireCSRF(s.requireUser(s.updateContactSheetPresets)))
 	s.listeningRoutes()
 }
 
@@ -595,6 +598,53 @@ func (s *Server) updateSiteSettings(w http.ResponseWriter, r *http.Request, user
 	}
 	s.audit(user, "update", "site-settings", "", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"message": "site settings saved", "settings": saved})
+}
+
+func (s *Server) getContactSheetPresets(w http.ResponseWriter, _ *http.Request, _ store.User) {
+	writeJSON(w, http.StatusOK, map[string]any{"presets": s.store.ContactSheetPresets()})
+}
+
+func (s *Server) updateContactSheetPresets(w http.ResponseWriter, r *http.Request, user store.User) {
+	var input struct {
+		Presets []store.ContactSheetPreset `json:"presets"`
+	}
+	if decodeJSON(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "invalid contact sheet presets")
+		return
+	}
+	saved, err := s.store.SaveContactSheetPresets(input.Presets)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	s.audit(user, "update", "contact-sheet-presets", "", map[string]any{"count": len(saved)})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "contact sheet presets saved", "presets": saved})
+}
+
+func (s *Server) updateProjectIndexLayout(w http.ResponseWriter, r *http.Request, user store.User) {
+	var input struct {
+		Layout string `json:"layout"`
+	}
+	if decodeJSON(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "invalid project index layout")
+		return
+	}
+	allowed := map[string]bool{
+		"visual": true, "classic": true, "contact-sheet": true, "ledger": true,
+		"field": true, "catalogue": true, "shelves": true,
+	}
+	input.Layout = strings.ToLower(strings.TrimSpace(input.Layout))
+	if !allowed[input.Layout] {
+		writeError(w, http.StatusBadRequest, "invalid project index layout")
+		return
+	}
+	saved, err := s.store.SaveProjectIndexLayout(input.Layout)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	s.audit(user, "update", "project-index-layout", "", map[string]any{"layout": saved.ProjectIndexLayout})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "project index layout saved", "layout": saved.ProjectIndexLayout})
 }
 
 func checksumBytes(value []byte) string {

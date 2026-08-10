@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../lib/api.js'
 import { alternatingSegments, composeLine, formattedTrack, normalizeLaboratory, trainLine, transmissionStyle } from '../lib/transmission.js'
-import { route, routeClick } from '../state/router.js'
-import { session } from '../state/session.js'
+import { navigate, route, routeClick } from '../state/router.js'
+import { session, setUser } from '../state/session.js'
 
 const greetings = [
   "hello from flowerpress!!! (˶˃ ᵕ ˂˶) .ᐟ.ᐟ",
@@ -18,7 +18,7 @@ const greetings = [
 ]
 
 const hasPublishedExhibitions = ref(false)
-const ownerStats = reactive({ drafts: 0, unlisted: 0, archived: 0 })
+const ownerStats = ref(null)
 const transmission = ref(null)
 const activeIndex = ref(0)
 const activeMOTDIndex = ref(0)
@@ -62,6 +62,48 @@ const stripClasses = computed(() => {
 })
 const stripStyle = computed(() => transmissionStyle(laboratory.value))
 const duplicateLine = computed(() => ['continuous', 'train', 'bidirectional'].includes(laboratory.value.motion))
+const articleAuthoring = computed(() => route.path === '/articles/new' || /^\/articles\/[^/]+\/edit\/?$/.test(route.path))
+const articleReadingRoute = computed(() => route.path.startsWith('/articles/') && !articleAuthoring.value)
+const ownerContext = computed(() => {
+  if (route.path.startsWith('/articles') || route.path === '/account/articles') return 'article'
+  if (route.path.startsWith('/exhibitions') || route.path === '/account/exhibitions') return 'exhibition'
+  if (route.path.startsWith('/projects') || route.path === '/account/projects') return 'project'
+  return ''
+})
+const ownerCreate = computed(() => ownerContext.value ? ({
+  project: { label: '+ project', path: '/projects/new' },
+  article: { label: '+ article', path: '/articles/new' },
+  exhibition: { label: '+ exhibition', path: '/account/exhibitions?new=1' },
+})[ownerContext.value] : null)
+const ownerStatusLinks = computed(() => {
+  if (!ownerContext.value) return []
+  const stats = ownerStats.value || {}
+  const prefix = ownerContext.value === 'article' ? 'article_' : ownerContext.value === 'exhibition' ? 'exhibition_' : 'project_'
+  const read = (name) => Number(stats[`${prefix}${name}`] ?? 0)
+  const base = ownerContext.value === 'article' ? '/account/articles' : ownerContext.value === 'exhibition' ? '/account/exhibitions' : '/account/projects'
+  return [
+    { label: 'drafts', count: read('drafts'), path: `${base}?status=Draft` },
+    { label: 'archived', count: read('archived'), path: `${base}?status=Archived` },
+    { label: 'unlisted', count: read('unlisted'), path: `${base}?status=Unlisted` },
+    { label: 'scheduled', count: read('scheduled'), path: `${base}?status=Scheduled` },
+  ]
+})
+const quickNavigateValue = computed(() => {
+  if (route.path.startsWith('/articles') || route.path === '/account/articles') return '/articles'
+  if (route.path.startsWith('/exhibitions') || route.path === '/account/exhibitions') return '/exhibitions'
+  if (route.path === '/house') return '/house'
+  return '/projects'
+})
+const userMenu = ref(null)
+const navigateMenu = ref(null)
+function closeUtilityMenus() {
+  if (userMenu.value) userMenu.value.open = false
+  if (navigateMenu.value) navigateMenu.value.open = false
+}
+function handleUtilityPointerDown(event) {
+  if (userMenu.value?.open && !userMenu.value.contains(event.target)) userMenu.value.open = false
+  if (navigateMenu.value?.open && !navigateMenu.value.contains(event.target)) navigateMenu.value.open = false
+}
 
 function shuffledIndexes(length, current) {
   const indexes = Array.from({ length }, (_, index) => index)
@@ -164,26 +206,31 @@ async function refreshNavigation() {
     if (request === navigationRequest) hasPublishedExhibitions.value = false
   }
 
+}
+
+async function refreshOwnerStats() {
   if (!session.authenticated) {
-    ownerStats.drafts = 0
-    ownerStats.unlisted = 0
-    ownerStats.archived = 0
+    ownerStats.value = null
     return
   }
   try {
-    const data = await api('/api/account')
-    if (request !== navigationRequest) return
-    ownerStats.drafts = Number(data.stats?.drafts) || 0
-    ownerStats.unlisted = Number(data.stats?.unlisted) || 0
-    ownerStats.archived = Number(data.stats?.archived) || 0
+    const data = await api('/api/account', { cache: 'no-store' })
+    ownerStats.value = data.stats || {}
   } catch {
-    // The utility rail remains usable without counts.
+    ownerStats.value = null
   }
+}
+
+async function logout() {
+  try { await api('/api/logout', { method: 'POST' }) } catch { /* session still clears locally */ }
+  setUser(null)
+  await navigate('/projects', { bypassGuard: true })
 }
 
 function refreshShell() {
   void refreshNavigation()
   void refreshListening()
+  void refreshOwnerStats()
 }
 
 function handleVisibilityChange() {
@@ -195,24 +242,28 @@ onMounted(() => {
   refreshShell()
   window.addEventListener('listening-updated', refreshListening)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  document.addEventListener('pointerdown', handleUtilityPointerDown)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('listening-updated', refreshListening)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  document.removeEventListener('pointerdown', handleUtilityPointerDown)
   clearTimers()
 })
-watch(() => route.path, refreshShell)
-watch(() => session.authenticated, refreshNavigation)
+watch(() => route.path, () => { closeUtilityMenus(); refreshShell() })
+watch(() => route.search, closeUtilityMenus)
+watch(() => session.authenticated, () => { refreshNavigation(); refreshOwnerStats() })
 watch(() => laboratory.value.motion, restartTimers)
 </script>
 
 <template>
-  <div class="site desktop-site" :class="{ 'site--owner': session.authenticated, 'site--house': route.path === '/house' }">
+  <div class="site desktop-site" :class="{ 'site--owner': session.authenticated, 'site--house': route.path === '/house', 'site--article-authoring': articleAuthoring, 'site--article-reading': articleReadingRoute }">
     <a class="skip-link" href="#main-content">skip to main content</a>
     <header class="site-header">
       <a class="site-name" href="/projects" @click="routeClick($event, '/projects')">flowerpress</a>
       <nav class="site-nav" aria-label="Primary">
-        <a href="/projects" @click="routeClick($event, '/projects')">archive</a>
+        <a href="/projects" @click="routeClick($event, '/projects')">projects</a>
+        <a href="/articles" @click="routeClick($event, '/articles')">articles</a>
         <a v-if="hasPublishedExhibitions" href="/exhibitions" @click="routeClick($event, '/exhibitions')">exhibitions</a>
         <a href="/about/" @click="routeClick($event, '/about/')">about</a>
         <a class="html-button" href="/flowers/" @click="routeClick($event, '/flowers/')">flowers</a>
@@ -221,19 +272,31 @@ watch(() => laboratory.value.motion, restartTimers)
 
     <nav v-if="session.authenticated" class="owner-utility-rail" aria-label="Owner utilities">
       <div class="owner-create-links">
-        <a href="/projects/new" @click="routeClick($event, '/projects/new')">+ project</a>
-        <span aria-hidden="true">|</span>
-        <a href="/account/exhibitions?new=1" @click="routeClick($event, '/account/exhibitions?new=1')">+ exhibition</a>
+        <a v-if="ownerCreate" :href="ownerCreate.path" @click="routeClick($event, ownerCreate.path)">{{ ownerCreate.label }}</a>
       </div>
+      <div v-if="ownerStatusLinks.length" class="owner-status-links" aria-label="Current resource status indexes">
+        <a v-for="item in ownerStatusLinks" :key="item.label" :href="item.path" @click="routeClick($event, item.path)">{{ item.label }} [{{ item.count }}]</a>
+      </div>
+      <div v-else class="owner-status-links owner-status-links--empty" aria-hidden="true"></div>
       <div class="owner-index-links">
-        <a href="/account/projects" @click="routeClick($event, '/account/projects')">projects</a>
-        <a href="/account/drafts" @click="routeClick($event, '/account/drafts')">drafts [{{ ownerStats.drafts }}]</a>
-        <a href="/account/unlisted" @click="routeClick($event, '/account/unlisted')">unlisted [{{ ownerStats.unlisted }}]</a>
-        <a href="/account/archived" @click="routeClick($event, '/account/archived')">archived [{{ ownerStats.archived }}]</a>
-        <a href="/account/exhibitions" @click="routeClick($event, '/account/exhibitions')">exhibitions</a>
-        <a href="/account/transmissions" @click="routeClick($event, '/account/transmissions')">transmissions</a>
-        <span aria-hidden="true">/</span>
-        <a class="owner-account-link" href="/account" @click="routeClick($event, '/account')">[{{ session.user?.username || 'account' }}]</a>
+        <details ref="navigateMenu" class="owner-user-menu owner-navigate-menu">
+          <summary>navigate</summary>
+          <div class="owner-user-menu-panel owner-navigate-menu-panel">
+            <a href="/projects" :class="{ active: quickNavigateValue === '/projects' }" @click="routeClick($event, '/projects')">projects</a>
+            <a href="/articles" :class="{ active: quickNavigateValue === '/articles' }" @click="routeClick($event, '/articles')">articles</a>
+            <a href="/exhibitions" :class="{ active: quickNavigateValue === '/exhibitions' }" @click="routeClick($event, '/exhibitions')">exhibitions</a>
+            <a href="/house" :class="{ active: quickNavigateValue === '/house' }" @click="routeClick($event, '/house')">house</a>
+          </div>
+        </details>
+        <details ref="userMenu" class="owner-user-menu">
+          <summary>[{{ session.user?.username || 'account' }}]</summary>
+          <div class="owner-user-menu-panel">
+            <a href="/account" @click="routeClick($event, '/account')">dashboard</a>
+            <a href="/account/transmissions" @click="routeClick($event, '/account/transmissions')">transmissions</a>
+            <a href="/account/scroll-laboratory" @click="routeClick($event, '/account/scroll-laboratory')">scroll laboratory</a>
+            <button type="button" class="link-button" @click="logout">logout</button>
+          </div>
+        </details>
       </div>
     </nav>
 

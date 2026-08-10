@@ -43,7 +43,9 @@ COPY deploy/imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 COPY --from=backend-build /out/neworigami /usr/local/bin/neworigami
 WORKDIR /app
 USER 10001:10001
-ENV ADDR=:8080 DATA_DIR=/app/data APP_ENV=production COOKIE_SECURE=true LOG_FORMAT=json HOME=/tmp TMPDIR=/tmp MAGICK_TEMPORARY_PATH=/tmp CONTACT_SHEET_FONT=/usr/share/fonts/liberation/LiberationMono-Regular.ttf PDFINFO_BIN=/usr/bin/pdfinfo
+ENV HTTP_ADDR=:8080 DATA_DIR=/app/data APP_ENV=production COOKIE_SECURE=true LOG_FORMAT=json HOME=/tmp TMPDIR=/tmp MAGICK_TEMPORARY_PATH=/tmp CONTACT_SHEET_FONT=/usr/share/fonts/liberation/LiberationMono-Regular.ttf PDFINFO_BIN=/usr/bin/pdfinfo
 EXPOSE 8080
 VOLUME ["/app/data"]
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=5 CMD wget -q -O - http://127.0.0.1:8080/healthz >/dev/null || exit 1
 ENTRYPOINT ["/usr/local/bin/neworigami"]

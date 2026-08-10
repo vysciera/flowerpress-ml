@@ -91,6 +91,10 @@ func (s *Store) CreateProject(project Project) (Project, error) {
 }
 
 func (s *Store) UpdateProject(id int64, replacement Project) (Project, error) {
+	return s.UpdateProjectWithRedirect(id, replacement, true)
+}
+
+func (s *Store) UpdateProjectWithRedirect(id int64, replacement Project, preserveRedirect bool) (Project, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ValidateSlug(replacement.Slug); err != nil {
@@ -126,11 +130,25 @@ func (s *Store) UpdateProject(id int64, replacement Project) (Project, error) {
 		replacement.CreatedAt = current.CreatedAt
 		replacement.UpdatedAt = time.Now().UTC()
 		history := append([]string(nil), current.SlugHistory...)
-		if replacement.Slug != current.Slug && current.Slug != "" {
-			history = append(history, current.Slug)
-		}
-		if replacement.ResourceName != current.ResourceName && current.ResourceName != "" {
-			history = append(history, current.ResourceName)
+		if preserveRedirect {
+			if replacement.Slug != current.Slug && current.Slug != "" {
+				history = append(history, current.Slug)
+			}
+			if replacement.ResourceName != current.ResourceName && current.ResourceName != "" {
+				history = append(history, current.ResourceName)
+			}
+		} else {
+			// The owner explicitly chose not to keep the address being replaced.
+			// Older aliases remain intact; only the route that just stopped being
+			// canonical is removed from redirect history.
+			filtered := history[:0]
+			for _, route := range history {
+				if route == current.Slug || route == current.ResourceName {
+					continue
+				}
+				filtered = append(filtered, route)
+			}
+			history = filtered
 		}
 		replacement.SlugHistory = uniqueStrings(history)
 		activeRoutes := map[string]struct{}{replacement.ResourceName: {}}

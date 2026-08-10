@@ -5,7 +5,7 @@ import ImageLightbox from './components/ImageLightbox.vue'
 import SiteShell from './components/SiteShell.vue'
 import { configureUnauthorizedHandler } from './lib/api.js'
 import { closeLightbox } from './state/lightbox.js'
-import { installNavigationListeners, navigate, projectEditSlug, projectSlug, route } from './state/router.js'
+import { articleEditSlug, articleSlug, installNavigationListeners, navigate, projectEditSlug, projectSlug, route } from './state/router.js'
 import { loadSession, session, setUser } from './state/session.js'
 import AboutEditor from './views/AboutEditor.vue'
 import AboutView from './views/AboutView.vue'
@@ -21,6 +21,8 @@ import AccountHealth from './views/AccountHealth.vue'
 import AccountTransmissions from './views/AccountTransmissions.vue'
 import AccountScrollLaboratory from './views/AccountScrollLaboratory.vue'
 import ProjectsView from './views/ProjectsView.vue'
+import ArticlesView from './views/ArticlesView.vue'
+import ArticleFormView from './views/ArticleFormView.vue'
 import ExhibitionsView from './views/ExhibitionsView.vue'
 import ExhibitionView from './views/ExhibitionView.vue'
 import FlowersView from './views/FlowersView.vue'
@@ -48,6 +50,7 @@ function protectedPath() {
     || route.path === '/account/site'
     || route.path === '/account/drafts'
     || route.path === '/account/projects'
+    || route.path === '/account/articles'
     || route.path === '/account/unlisted'
     || route.path === '/account/archived'
     || route.path === '/account/media'
@@ -59,7 +62,9 @@ function protectedPath() {
     || route.path === '/account/transmissions'
     || route.path === '/account/scroll-laboratory'
     || route.path === '/projects/new'
+    || route.path === '/articles/new'
     || Boolean(projectEditSlug(route.path))
+    || Boolean(articleEditSlug(route.path))
 }
 
 const currentView = computed(() => {
@@ -81,7 +86,9 @@ const currentView = computed(() => {
   }
   if (/^\/exhibitions\/[^/]+\/?$/.test(route.path)) return ExhibitionView
   if (/^\/project-id\/\d+\/?$/.test(route.path)) return ProjectIDRedirectView
+  if (articleSlug(route.path)) return ProjectView
   if (projectSlug(route.path)) return ProjectView
+  if (articleEditSlug(route.path)) return ArticleFormView
   if (projectEditSlug(route.path)) return ProjectFormView
 
   switch (route.path) {
@@ -91,6 +98,9 @@ const currentView = computed(() => {
       return ProjectsView
     case '/projects':
       return ProjectsView
+    case '/articles':
+    case '/articles/':
+      return ArticlesView
     case '/house':
       return HouseView
     case '/internal-topology':
@@ -120,6 +130,7 @@ const currentView = computed(() => {
     case '/account/drafts':
       return AccountDrafts
     case '/account/projects':
+    case '/account/articles':
     case '/account/unlisted':
     case '/account/archived':
       return AccountProjectIndex
@@ -142,6 +153,8 @@ const currentView = computed(() => {
       return AccountScrollLaboratory
     case '/projects/new':
       return ProjectFormView
+    case '/articles/new':
+      return ArticleFormView
     default:
       return NotFoundView
   }

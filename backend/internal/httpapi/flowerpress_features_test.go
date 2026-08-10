@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -454,5 +455,237 @@ func TestHouseBinarySystemIsDestroyedWhenMemberLeavesPublicTopology(t *testing.T
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("stale orbital update after archive = %d; want 200", res.StatusCode)
+	}
+}
+
+func TestHouseDeduplicatesSharedImageNodes(t *testing.T) {
+	server, ownerClient, csrf := newTestServer(t)
+	defer server.Close()
+	registerTestUser(t, server, ownerClient, csrf)
+
+	projectIDs := make([]string, 0, 2)
+	for _, title := range []string{"Shared image one", "Shared image two"} {
+		body, kind := multipartBody(t, map[string][]string{
+			"title": {title}, "type": {"Collection"}, "status": {"Published"}, "text": {"Body."},
+		}, []multipartTestFile{{Field: "images", Filename: "shared.png", Contents: tinyPNG()}})
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+		req.Header.Set("Content-Type", kind)
+		req.Header.Set("X-CSRF-Token", csrf)
+		res, err := ownerClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != http.StatusCreated {
+			res.Body.Close()
+			t.Fatalf("create %q = %d", title, res.StatusCode)
+		}
+		var payload struct {
+			Project store.PublicProject `json:"project"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
+			res.Body.Close()
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		projectIDs = append(projectIDs, fmt.Sprintf("project:%d", payload.Project.ID))
+	}
+
+	publicClient := &http.Client{Transport: server.Client().Transport}
+	res, err := publicClient.Get(server.URL + "/api/house")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var house topologyResponse
+	if err := json.NewDecoder(res.Body).Decode(&house); err != nil {
+		t.Fatal(err)
+	}
+
+	mediaIDs := []string{}
+	for _, node := range house.Nodes {
+		if node.Kind == "media" {
+			mediaIDs = append(mediaIDs, node.ID)
+		}
+	}
+	if len(mediaIDs) != 1 {
+		t.Fatalf("shared bytes should create one media node, got %d: %#v", len(mediaIDs), mediaIDs)
+	}
+	attached := map[string]bool{}
+	for _, edge := range house.Edges {
+		if edge.Target == mediaIDs[0] && edge.Kind == "contains" {
+			attached[edge.Source] = true
+		}
+	}
+	for _, projectID := range projectIDs {
+		if !attached[projectID] {
+			t.Fatalf("shared media node missing attachment from %s; edges=%#v", projectID, house.Edges)
+		}
+	}
+}
+
+func TestHouseDeduplicatesSharedFileNodes(t *testing.T) {
+	server, ownerClient, csrf := newTestServer(t)
+	defer server.Close()
+	registerTestUser(t, server, ownerClient, csrf)
+
+	projectIDs := make([]string, 0, 2)
+	for _, title := range []string{"Shared file one", "Shared file two"} {
+		body, kind := multipartBody(t, map[string][]string{
+			"title": {title}, "type": {"Document"}, "status": {"Published"}, "text": {"Body."},
+		}, []multipartTestFile{{Field: "assets", Filename: "shared.txt", Contents: []byte("the same shared file\n")}})
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+		req.Header.Set("Content-Type", kind)
+		req.Header.Set("X-CSRF-Token", csrf)
+		res, err := ownerClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != http.StatusCreated {
+			res.Body.Close()
+			t.Fatalf("create %q = %d", title, res.StatusCode)
+		}
+		var payload struct {
+			Project store.PublicProject `json:"project"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
+			res.Body.Close()
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		projectIDs = append(projectIDs, fmt.Sprintf("project:%d", payload.Project.ID))
+	}
+
+	publicClient := &http.Client{Transport: server.Client().Transport}
+	res, err := publicClient.Get(server.URL + "/api/house")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var house topologyResponse
+	if err := json.NewDecoder(res.Body).Decode(&house); err != nil {
+		t.Fatal(err)
+	}
+
+	fileIDs := []string{}
+	for _, node := range house.Nodes {
+		if node.Kind == "text" || node.Kind == "document" || node.Kind == "archive" || node.Kind == "audio" {
+			if strings.HasPrefix(node.ID, "asset:") {
+				fileIDs = append(fileIDs, node.ID)
+			}
+		}
+	}
+	if len(fileIDs) != 1 {
+		t.Fatalf("shared bytes should create one file node, got %d: %#v", len(fileIDs), fileIDs)
+	}
+	attached := map[string]bool{}
+	for _, edge := range house.Edges {
+		if edge.Target == fileIDs[0] && edge.Kind == "contains" {
+			attached[edge.Source] = true
+		}
+	}
+	for _, projectID := range projectIDs {
+		if !attached[projectID] {
+			t.Fatalf("shared file node missing attachment from %s; edges=%#v", projectID, house.Edges)
+		}
+	}
+}
+
+func TestApplicationProjectBinding(t *testing.T) {
+	server, client, csrf := newTestServer(t)
+	defer server.Close()
+	registerTestUser(t, server, client, csrf)
+
+	body, kind := multipartBody(t, map[string][]string{
+		"title":              {"Flowers runtime"},
+		"slug":               {"flowers-runtime"},
+		"description":        {"A live Flowerpress application."},
+		"text":               {"Runtime notes and project context."},
+		"type":               {"Application"},
+		"status":             {"Published"},
+		"application_id":     {"flowers"},
+		"application_url":    {"https://flowers.example.test"},
+		"application_status": {"online"},
+	}, nil)
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+	req.Header.Set("Content-Type", kind)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		defer res.Body.Close()
+		t.Fatalf("create application = %d", res.StatusCode)
+	}
+	var created struct {
+		Project store.PublicProject `json:"project"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if created.Project.Type != store.ProjectTypeApplication || created.Project.ApplicationID != "flowers" || created.Project.ApplicationURL != "https://flowers.example.test" || created.Project.ApplicationStatus != store.ApplicationStatusOnline {
+		t.Fatalf("application binding = %#v", created.Project)
+	}
+
+	publicClient := &http.Client{Transport: server.Client().Transport}
+	res, err = publicClient.Get(server.URL + "/api/projects/flowers-runtime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		defer res.Body.Close()
+		t.Fatalf("public application = %d", res.StatusCode)
+	}
+	var public struct {
+		Project store.PublicProject `json:"project"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&public); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if public.Project.ApplicationURL != "https://flowers.example.test" || public.Project.ApplicationStatus != store.ApplicationStatusOnline {
+		t.Fatalf("public application binding = %#v", public.Project)
+	}
+
+	res, err = publicClient.Get(server.URL + "/api/house")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var house topologyResponse
+	if err := json.NewDecoder(res.Body).Decode(&house); err != nil {
+		t.Fatal(err)
+	}
+	foundApplication := false
+	for _, node := range house.Nodes {
+		if node.ID == fmt.Sprintf("project:%d", created.Project.ID) && node.Kind == "application" {
+			foundApplication = true
+			break
+		}
+	}
+	if !foundApplication {
+		t.Fatalf("application node missing from house: %#v", house.Nodes)
+	}
+}
+
+func TestApplicationProjectRejectsUnsafeURL(t *testing.T) {
+	values := map[string][]string{
+		"title":              {"Unsafe app"},
+		"text":               {"Context."},
+		"type":               {"Application"},
+		"status":             {"Published"},
+		"application_url":    {"javascript:alert(1)"},
+		"application_status": {"online"},
+	}
+	body, kind := multipartBody(t, values, nil)
+	r := httptest.NewRequest(http.MethodPost, "/api/projects", body)
+	r.Header.Set("Content-Type", kind)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		t.Fatal(err)
+	}
+	_, err := projectFromForm(r)
+	if err == nil || !strings.Contains(err.Error(), "absolute HTTP or HTTPS URL") {
+		t.Fatalf("unsafe application URL = %v", err)
 	}
 }

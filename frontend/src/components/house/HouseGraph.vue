@@ -25,16 +25,13 @@ const emit = defineEmits(['toggle-pause'])
 
 const svgRef = ref(null)
 const clock = ref(0)
-const transform = ref({ x: 0, y: 0 })
-const scale = ref(0.75)
-const graphDragging = ref(false)
+const scale = 0.5
 const selectedNodeID = ref('')
 const selectedBinaryKey = ref('')
 const hoveredID = ref('')
 const popupAnchor = ref(null)
 const orbitalTrails = ref(new Map())
 const systemReducedMotion = ref(false)
-let graphDragOrigin = null
 let cardDragOrigin = null
 let animationFrame = 0
 let lastFrame = 0
@@ -70,7 +67,7 @@ const popupConnection = computed(() => {
     y: Math.max(box.y, Math.min(box.y + box.height, point.y)),
   }
 })
-const graphTransform = computed(() => `translate(${transform.value.x} ${transform.value.y}) translate(${HOUSE_CENTER.x} ${HOUSE_CENTER.y}) scale(${scale.value}) translate(${-HOUSE_CENTER.x} ${-HOUSE_CENTER.y})`)
+const graphTransform = computed(() => `translate(${HOUSE_CENTER.x} ${HOUSE_CENTER.y}) scale(${scale}) translate(${-HOUSE_CENTER.x} ${-HOUSE_CENTER.y})`)
 const reducedMotionActive = computed(() => props.orbitGlobals.reduced_motion || systemReducedMotion.value)
 const orbitingRenderables = computed(() => props.nodes.filter(isHouseOrbitingNode).map((node) => ({ node, point: pointFor(node), orbit: model.value.orbitMap.get(node.id) })))
 const binaryRenderables = computed(() => model.value.binarySystems.map((system) => ({ system, point: binaryPointFor(system) })))
@@ -120,7 +117,7 @@ function displayNodeType(node) {
   return node?.subtitle || node?.kind || 'node'
 }
 function projectMarkClass(node) {
-  return ['article', 'collection', 'artifact'].includes(node?.kind) ? `project-type-mark--${node.kind}` : ''
+  return ['article', 'document', 'collection', 'artifact', 'application'].includes(node?.kind) ? `project-type-mark--${node.kind}` : ''
 }
 function associationHeading(node) {
   return node?.kind === 'artifact' ? 'satellites' : 'immediate associations'
@@ -176,12 +173,7 @@ function selectAssociation(node) {
 function clientDeltaToGraph(dx, dy) {
   const rect = svgRef.value?.getBoundingClientRect()
   if (!rect?.width || !rect?.height) return { x: dx, y: dy }
-  return { x: dx * HOUSE_WIDTH / rect.width / scale.value, y: dy * HOUSE_HEIGHT / rect.height / scale.value }
-}
-function beginGraphPan(event) {
-  if (event.button !== 0 || event.target.closest('.house-node, .house-popup, .house-binary-node, .house-zoom-controls')) return
-  graphDragging.value = true
-  graphDragOrigin = { x: event.clientX, y: event.clientY, tx: transform.value.x, ty: transform.value.y }
+  return { x: dx * HOUSE_WIDTH / rect.width / scale, y: dy * HOUSE_HEIGHT / rect.height / scale }
 }
 function beginCardDrag(event) {
   if (event.button !== 0 || event.target.closest('button, a, input, select, textarea')) return
@@ -193,30 +185,17 @@ function pointerMove(event) {
     const delta = clientDeltaToGraph(event.clientX - cardDragOrigin.x, event.clientY - cardDragOrigin.y)
     popupAnchor.value = {
       ...popupBox.value,
-      x: clampHouseValue(cardDragOrigin.boxX + delta.x, 8, HOUSE_WIDTH - popupBox.value.width - 8),
-      y: clampHouseValue(cardDragOrigin.boxY + delta.y, 8, HOUSE_HEIGHT - popupBox.value.height - 8),
+      x: cardDragOrigin.boxX + delta.x,
+      y: cardDragOrigin.boxY + delta.y,
     }
     return
   }
-  if (!graphDragging.value || !graphDragOrigin) return
-  const delta = clientDeltaToGraph(event.clientX - graphDragOrigin.x, event.clientY - graphDragOrigin.y)
-  transform.value = { x: graphDragOrigin.tx + delta.x, y: graphDragOrigin.ty + delta.y }
 }
 function endPointerActions() {
-  graphDragging.value = false
-  graphDragOrigin = null
   cardDragOrigin = null
 }
 function resetView() {
-  transform.value = { x: 0, y: 0 }
-  scale.value = 0.75
   clearSelection()
-}
-function zoomIn() {
-  scale.value = clampHouseValue(scale.value + 0.12, 0.55, 2.2)
-}
-function zoomOut() {
-  scale.value = clampHouseValue(scale.value - 0.12, 0.55, 2.2)
 }
 function clearTrails() {
   orbitalTrails.value = new Map()
@@ -346,13 +325,12 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', pointerMove)
 })
 
-defineExpose({ zoomIn, zoomOut, resetView })
+defineExpose({ resetView })
 </script>
 
 <template>
   <div class="house-graph-frame">
-    <div class="house-zoom-controls"><button type="button" aria-label="Zoom out" @click="zoomOut">[-]</button><span>{{ Math.round(scale * 100) }}%</span><button type="button" aria-label="Zoom in" @click="zoomIn">[+]</button></div>
-    <svg ref="svgRef" class="house-graph" :viewBox="`0 0 ${HOUSE_WIDTH} ${HOUSE_HEIGHT}`" role="img" aria-label="Interactive association graph for the Flowerpress archive" @pointerdown="beginGraphPan" @click="clearSelection">
+    <svg ref="svgRef" class="house-graph" :viewBox="`0 0 ${HOUSE_WIDTH} ${HOUSE_HEIGHT}`" role="img" aria-label="Interactive association graph for the Flowerpress archive" @click="clearSelection">
       <g :transform="graphTransform">
         <g class="house-orbit-trails back" aria-hidden="true">
           <template v-for="descriptor in orbitPathDescriptors" :key="`${descriptor.id}-path-back`"><line v-for="(segment, index) in descriptorSegments(descriptor)" :key="`${descriptor.id}-back-${index}`" class="house-orbit-path" :style="{ opacity: segment.backOpacity }" :x1="segment.x1" :y1="segment.y1" :x2="segment.x2" :y2="segment.y2" /></template>
@@ -370,12 +348,13 @@ defineExpose({ zoomIn, zoomOut, resetView })
           <template v-if="node.kind === 'flowerpress'"><circle r="25" class="flowerpress-ring" /></template>
           <template v-else-if="node.kind === 'article'"><circle r="12" /><circle r="7" /></template>
           <circle v-else-if="node.kind === 'collection'" r="11" />
+          <template v-else-if="node.kind === 'application'"><rect x="-8" y="-8" width="16" height="16" /><circle r="3" /></template>
           <template v-else-if="node.kind === 'exhibition'"><rect class="house-exhibition-square" x="-8" y="-8" width="16" height="16" /><path class="house-exhibition-half" d="M-8,-8 H8 V0 H-8 Z" /></template>
           <path v-else-if="node.kind === 'group'" d="M-10,-7 H10 M-10,0 H10 M-10,7 H10" />
           <rect v-else-if="node.kind === 'document' || node.kind === 'text' || node.kind === 'archive'" x="-7" y="-7" width="14" height="14" />
           <rect v-else-if="node.kind === 'audio'" x="-6" y="-6" width="12" height="12" rx="6" />
           <circle v-else r="6" />
-          <text v-if="node.kind === 'flowerpress' || node.kind === 'article' || node.kind === 'collection' || node.kind === 'exhibition'" class="house-node-label" x="17" y="4">{{ node.label }}</text>
+          <text v-if="node.kind === 'flowerpress' || node.kind === 'article' || node.kind === 'collection' || node.kind === 'application' || node.kind === 'exhibition'" class="house-node-label" x="17" y="4">{{ node.label }}</text>
         </g>
 
         <g class="house-orbit-trails front" aria-hidden="true">

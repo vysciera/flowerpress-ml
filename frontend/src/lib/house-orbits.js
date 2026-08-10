@@ -173,7 +173,7 @@ export function normalizeOrbitSetting(raw, node, globalsInput) {
 
 function radiusFor(node) {
   if (node.kind === 'flowerpress') return 29
-  if (node.kind === 'article' || node.kind === 'collection') return 13
+  if (node.kind === 'article' || node.kind === 'document' || node.kind === 'collection' || node.kind === 'application') return 13
   if (node.kind === 'exhibition') return 14
   if (node.kind === 'artifact') return 22
   if (node.host_id) return 11

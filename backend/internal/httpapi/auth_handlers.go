@@ -54,7 +54,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	input.Username = strings.TrimSpace(input.Username)
 	user, err := s.store.UserByUsername(input.Username)
 	if err != nil || !auth.CheckPassword(user.PasswordHash, input.Password) {
-		s.store.AppendAudit(input.Username, "failure", "login", "", map[string]any{"remote_address": clientAddress(r)})
+		s.store.AppendAudit(input.Username, "failure", "login", "", map[string]any{"remote_address": s.clientAddress(r)})
 		writeError(w, http.StatusUnauthorized, "invalid username/password")
 		return
 	}

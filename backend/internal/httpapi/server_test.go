@@ -596,7 +596,7 @@ func TestAdvancedArchiveStudioFeatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if !alias.Redirected || alias.Project.LinkURL != "/projects/second-address" {
+	if !alias.Redirected || alias.Project.LinkURL != "/articles/second-address" {
 		t.Fatalf("URL history = %#v", alias)
 	}
 
@@ -1393,10 +1393,10 @@ func TestUserPhotoBecomesDefaultAboutImage(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
 		t.Fatal(err)
 	}
-	if response.About.Image == nil || !strings.HasPrefix(response.About.ImageURL, "/uploads/avatars/") {
+	if response.About.Image == nil || response.About.ImageURL != "/flowerpress-default.jpg" {
 		t.Fatalf("about user-photo fallback = %#v", response.About)
 	}
-	if response.About.Image.Title != "untitled" || response.About.Image.AltText != "User photo" {
+	if response.About.Image.Title != "untitled" || response.About.Image.AltText != "Flowerpress default image" {
 		t.Fatalf("about user-photo metadata = %#v", response.About.Image)
 	}
 }
@@ -1607,11 +1607,14 @@ func TestAccountExportIsZIPAttachment(t *testing.T) {
 	if !found {
 		t.Fatal("export ZIP is missing content.json")
 	}
-	if manifest.Version != 6 {
-		t.Fatalf("export manifest version = %d, want 6", manifest.Version)
+	if manifest.Version != 7 {
+		t.Fatalf("export manifest version = %d, want 7", manifest.Version)
 	}
 	if !manifest.HouseOrbitGlobals.Initialized {
 		t.Fatal("export manifest is missing House orbital defaults")
+	}
+	if manifest.ProjectIndexLayout != "classic" {
+		t.Fatalf("export manifest project layout = %q, want classic", manifest.ProjectIndexLayout)
 	}
 }
 
@@ -1692,4 +1695,98 @@ func TestProjectCanReuseExistingAsset(t *testing.T) {
 	if target.Project.Assets[0].ID == source.Project.Assets[0].ID {
 		t.Fatal("reused asset should receive a project-local ID")
 	}
+}
+
+func TestPrivateExhibitionReviewLinks(t *testing.T) {
+	server, client, csrf := newTestServer(t)
+	defer server.Close()
+	registerTestUser(t, server, client, csrf)
+	publicClient := &http.Client{}
+
+	payload, _ := json.Marshal(map[string]any{
+		"title": "Private Arrangement", "slug": "private-arrangement", "status": "Draft",
+		"curated_project_ids": []int64{77},
+	})
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/exhibitions", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create private exhibition = %d", res.StatusCode)
+	}
+	var created struct {
+		Exhibition store.PublicExhibition `json:"exhibition"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(created.Exhibition.CuratedProjectIDs) != 1 || created.Exhibition.CuratedProjectIDs[0] != 77 {
+		t.Fatalf("curated ids = %#v", created.Exhibition.CuratedProjectIDs)
+	}
+
+	res, err = publicClient.Get(server.URL + "/api/exhibitions/private-arrangement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("private exhibition without review = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	reviewPayload, _ := json.Marshal(map[string]any{"label": "curator", "expires_in": 1, "expires_unit": "days"})
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/exhibitions/private-arrangement/review-links", bytes.NewReader(reviewPayload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create exhibition review = %d", res.StatusCode)
+	}
+	var review struct {
+		ReviewLink store.PublicExhibitionReviewLink `json:"review_link"`
+		URL        string                           `json:"url"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&review); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if review.URL == "" {
+		t.Fatal("missing exhibition review URL")
+	}
+
+	reviewAPIURL := strings.Replace(review.URL, "/exhibitions/", "/api/exhibitions/", 1)
+	res, err = publicClient.Get(server.URL + reviewAPIURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("private exhibition with review = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	req, _ = http.NewRequest(http.MethodDelete, fmt.Sprintf("%s/api/exhibitions/private-arrangement/review-links/%d", server.URL, review.ReviewLink.ID), nil)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("revoke exhibition review = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	res, err = publicClient.Get(server.URL + reviewAPIURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("revoked exhibition review = %d", res.StatusCode)
+	}
+	res.Body.Close()
 }

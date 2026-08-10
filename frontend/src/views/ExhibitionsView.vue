@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { api } from '../lib/api.js'
 import { renderMarkdown } from '../lib/text.js'
 import { routeClick } from '../state/router.js'
+import { session } from '../state/session.js'
 
 const exhibitions = ref([])
 const error = ref('')
@@ -30,9 +31,9 @@ function dateRange(exhibition) {
 
 <template>
   <section class="exhibitions-index exhibitions-index--refreshed">
-    <header class="exhibitions-masthead">
+    <header class="archive-index-header exhibition-index-header">
       <div><h1>exhibitions/</h1><p>temporary arrangements drawn from the archive.</p></div>
-      <span>{{ exhibitions.length }} public arrangement{{ exhibitions.length === 1 ? '' : 's' }}</span>
+      <div class="archive-index-meta"><span>{{ exhibitions.length }} public arrangement{{ exhibitions.length === 1 ? '' : 's' }}</span></div>
     </header>
 
     <p v-if="error" class="field-error">{{ error }}</p>
@@ -46,7 +47,7 @@ function dateRange(exhibition) {
           <small>exhibition {{ String(index + 1).padStart(2, '0') }}</small>
           <h2><a :href="exhibition.link_url" @click="routeClick($event, exhibition.link_url)">{{ exhibition.title }}</a></h2>
           <div v-if="exhibition.text" class="markdown-body exhibition-catalog-intro" v-html="renderMarkdown(exhibition.text)"></div>
-          <footer><span>{{ exhibition.items?.length || 0 }} work{{ exhibition.items?.length === 1 ? '' : 's' }}</span><i v-if="dateRange(exhibition)">{{ dateRange(exhibition) }}</i><a :href="exhibition.link_url" @click="routeClick($event, exhibition.link_url)">open arrangement →</a></footer>
+          <footer><span>{{ exhibition.items?.length || 0 }} work{{ exhibition.items?.length === 1 ? '' : 's' }}</span><i v-if="dateRange(exhibition)">{{ dateRange(exhibition) }}</i><span class="exhibition-index-actions"><a v-if="session.authenticated" class="html-button" :href="`/account/exhibitions?edit=${encodeURIComponent(exhibition.slug)}`" @click="routeClick($event, `/account/exhibitions?edit=${encodeURIComponent(exhibition.slug)}`)">edit</a><a :href="exhibition.link_url" @click="routeClick($event, exhibition.link_url)">open arrangement →</a></span></footer>
         </div>
       </article>
       <div v-if="!exhibitions.length" class="empty-state compact-empty"><span class="info-icon">i</span><h2>no public exhibitions</h2><p>Published arrangements will appear here.</p></div>

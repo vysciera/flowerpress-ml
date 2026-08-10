@@ -4,7 +4,7 @@ import HouseDashboard from '../components/house/HouseDashboard.vue'
 import HouseGraph from '../components/house/HouseGraph.vue'
 import { api } from '../lib/api.js'
 import { cloneHouseValue, defaultOrbitGlobals, layoutHouseTopology, normalizeOrbitGlobals, normalizeOrbitSetting } from '../lib/house-orbits.js'
-import { routeClick } from '../state/router.js'
+import { navigate } from '../state/router.js'
 import { session } from '../state/session.js'
 
 const loading = ref(true)
@@ -19,10 +19,13 @@ const orbitGlobals = reactive(defaultOrbitGlobals())
 const orbitSettings = ref([])
 const persistedOrbitGlobals = ref(defaultOrbitGlobals())
 const persistedOrbitSettings = ref([])
+const houseCount = ref(0)
+const returnPath = ref('/projects')
 
 function ingestResponse(data) {
   nodes.value = layoutHouseTopology(data.nodes || [], data.edges || [])
   edges.value = data.edges || []
+  houseCount.value = Number(data.stats?.houses) || 0
   const globals = normalizeOrbitGlobals(data.orbit_globals || {})
   Object.assign(orbitGlobals, globals)
   persistedOrbitGlobals.value = cloneHouseValue(globals)
@@ -86,8 +89,13 @@ function saveNodeCard(payload) {
 function togglePause() {
   orbitGlobals.paused = !orbitGlobals.paused
 }
+function returnToPrevious() {
+  void navigate(returnPath.value || '/projects', { bypassGuard: true })
+}
 
 onMounted(() => {
+  const from = String(window.history.state?.from || '')
+  returnPath.value = from.startsWith('/') && !from.startsWith('/house') && !from.startsWith('/internal-topology') ? from : '/projects'
   document.title = 'house — new origami.'
   let robots = document.querySelector('meta[name="robots"]')
   if (!robots) {
@@ -108,11 +116,9 @@ onBeforeUnmount(() => {
 <template>
   <section class="house-page">
     <header class="house-header">
-      <div><h1>house</h1><p>digital rhizome - floral topology</p></div>
+      <div><h1>house</h1><p>digital rhizome - floral topology - total of {{ houseCount }} houses in the field</p></div>
       <nav>
         <button v-if="session.authenticated" type="button" @click="dashboardOpen = !dashboardOpen">{{ dashboardOpen ? 'close dashboard' : 'dashboard' }}</button>
-        <button type="button" aria-label="Zoom out" @click="graphRef?.zoomOut()">[-]</button>
-        <button type="button" aria-label="Zoom in" @click="graphRef?.zoomIn()">[+]</button>
         <button type="button" @click="togglePause">{{ orbitGlobals.paused ? 'resume motion' : 'pause motion' }}</button>
         <button type="button" @click="graphRef?.resetView()">reset view</button>
       </nav>
@@ -137,6 +143,6 @@ onBeforeUnmount(() => {
     <p v-if="loading" class="house-loading">resolving associations…</p>
     <p v-else-if="error" class="field-error">{{ error }}</p>
     <HouseGraph v-else ref="graphRef" :nodes="nodes" :edges="edges" :orbit-globals="orbitGlobals" :orbit-settings="orbitSettings" />
-    <p class="house-return"><a href="/projects" @click="routeClick($event, '/projects')">← return</a></p>
+    <p class="house-return"><button type="button" @click="returnToPrevious">← return</button></p>
   </section>
 </template>

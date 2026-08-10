@@ -95,6 +95,9 @@ type ContentExport struct {
 	WeeklyShowcaseSavedAt time.Time                `json:"weekly_showcase_saved_at,omitempty"`
 	TransmissionMOTDs     []TransmissionMOTD       `json:"transmission_motds,omitempty"`
 	ScrollLaboratory      ScrollLaboratorySettings `json:"scroll_laboratory,omitempty"`
+	RevisionRetentionDays int                      `json:"revision_retention_days,omitempty"`
+	ProjectIndexLayout    string                   `json:"project_index_layout,omitempty"`
+	ContactSheetPresets   []ContactSheetPreset     `json:"contact_sheet_presets,omitempty"`
 }
 
 type Diagnostics struct {
@@ -136,6 +139,61 @@ func (p Project) IsPubliclyReadable(now time.Time) bool {
 	}
 }
 
+const maxRevisionsPerResource = 50
+const maxRevisionRetentionDays = 3650
+
+// RevisionRetentionDays returns the maximum age of saved revisions. A value of
+// zero disables age-based expiry; the per-resource snapshot cap still applies.
+func (s *Store) RevisionRetentionDays() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.database.RevisionRetentionDays
+}
+
+// SaveRevisionRetentionDays updates revision retention and immediately removes
+// snapshots that are already older than the selected window.
+func (s *Store) SaveRevisionRetentionDays(days int) (int, error) {
+	if days < 0 || days > maxRevisionRetentionDays {
+		return 0, errors.New("revision retention must be between 0 and 3650 days")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.database.RevisionRetentionDays = days
+	s.pruneExpiredRevisionsLocked(time.Now().UTC())
+	if err := s.saveLocked(); err != nil {
+		return 0, err
+	}
+	return days, nil
+}
+
+func (s *Store) pruneExpiredRevisionsLocked(now time.Time) bool {
+	days := s.database.RevisionRetentionDays
+	if days <= 0 {
+		return false
+	}
+	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
+	changed := false
+	projects := s.database.ProjectRevisions[:0]
+	for _, revision := range s.database.ProjectRevisions {
+		if revision.CreatedAt.IsZero() || !revision.CreatedAt.Before(cutoff) {
+			projects = append(projects, revision)
+		} else {
+			changed = true
+		}
+	}
+	s.database.ProjectRevisions = projects
+	about := s.database.AboutRevisions[:0]
+	for _, revision := range s.database.AboutRevisions {
+		if revision.CreatedAt.IsZero() || !revision.CreatedAt.Before(cutoff) {
+			about = append(about, revision)
+		} else {
+			changed = true
+		}
+	}
+	s.database.AboutRevisions = about
+	return changed
+}
+
 func (s *Store) appendProjectRevisionLocked(project Project, label string) {
 	project.normalize()
 	revision := ProjectRevision{
@@ -147,19 +205,20 @@ func (s *Store) appendProjectRevisionLocked(project Project, label string) {
 	}
 	s.database.NextRevisionID++
 	s.database.ProjectRevisions = append(s.database.ProjectRevisions, revision)
+	s.pruneExpiredRevisionsLocked(revision.CreatedAt)
 
-	// Keep the most recent 50 snapshots per project.
+	// Keep the most recent snapshots per project even when age-based expiry is disabled.
 	indices := make([]int, 0, 64)
 	for index, item := range s.database.ProjectRevisions {
 		if item.ProjectID == project.ID {
 			indices = append(indices, index)
 		}
 	}
-	if len(indices) <= 50 {
+	if len(indices) <= maxRevisionsPerResource {
 		return
 	}
 	remove := map[int]struct{}{}
-	for _, index := range indices[:len(indices)-50] {
+	for _, index := range indices[:len(indices)-maxRevisionsPerResource] {
 		remove[index] = struct{}{}
 	}
 	filtered := s.database.ProjectRevisions[:0]
@@ -232,8 +291,9 @@ func (s *Store) appendAboutRevisionLocked(about AboutPage, label string) {
 	}
 	s.database.NextAboutRevisionID++
 	s.database.AboutRevisions = append(s.database.AboutRevisions, revision)
-	if len(s.database.AboutRevisions) > 50 {
-		s.database.AboutRevisions = append([]AboutRevision(nil), s.database.AboutRevisions[len(s.database.AboutRevisions)-50:]...)
+	s.pruneExpiredRevisionsLocked(revision.CreatedAt)
+	if len(s.database.AboutRevisions) > maxRevisionsPerResource {
+		s.database.AboutRevisions = append([]AboutRevision(nil), s.database.AboutRevisions[len(s.database.AboutRevisions)-maxRevisionsPerResource:]...)
 	}
 }
 
@@ -451,7 +511,7 @@ func (s *Store) ContentExport() ContentExport {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	export := ContentExport{
-		Version: 6, ExportedAt: time.Now().UTC(), Projects: append([]Project(nil), s.database.Projects...),
+		Version: 7, ExportedAt: time.Now().UTC(), Projects: append([]Project(nil), s.database.Projects...),
 		About: s.database.About, MediaAssets: append([]MediaAsset(nil), s.database.MediaAssets...),
 		Exhibitions: append([]Exhibition(nil), s.database.Exhibitions...), AuditLog: append([]AuditEntry(nil), s.database.AuditLog...),
 		SiteSettings:       s.database.SiteSettings,
@@ -462,6 +522,9 @@ func (s *Store) ContentExport() ContentExport {
 		LastFMSettings:     s.database.LastFMSettings,
 		ListeningVisible:   s.database.ListeningVisible, ListeningHistory: append([]ListeningPublication(nil), s.database.ListeningHistory...),
 		TransmissionMode: s.database.TransmissionMode, WeeklyShowcase: append([]ListeningTrack(nil), s.database.WeeklyShowcase...), WeeklyShowcaseFrom: s.database.WeeklyShowcaseFrom, WeeklyShowcaseTo: s.database.WeeklyShowcaseTo, WeeklyShowcaseSavedAt: s.database.WeeklyShowcaseSavedAt, TransmissionMOTDs: append([]TransmissionMOTD(nil), s.database.TransmissionMOTDs...), ScrollLaboratory: s.database.ScrollLaboratory,
+		RevisionRetentionDays: s.database.RevisionRetentionDays,
+		ProjectIndexLayout:    normalizeProjectIndexLayout(s.database.SiteSettings.ProjectIndexLayout),
+		ContactSheetPresets:   append([]ContactSheetPreset(nil), s.database.ContactSheetPresets...),
 	}
 	if s.database.ListeningPublished != nil {
 		published := *s.database.ListeningPublished
@@ -510,6 +573,15 @@ func (s *Store) RestoreContent(content ContentExport) error {
 		s.database.HouseEdgeSettings = append([]HouseEdgeSetting(nil), content.HouseEdgeSettings...)
 		s.database.HouseOrbitGlobals = normalizeHouseOrbitGlobals(content.HouseOrbitGlobals)
 		s.database.HouseOrbitSettings = append([]HouseOrbitSetting(nil), content.HouseOrbitSettings...)
+	}
+	if content.Version >= 6 {
+		s.database.RevisionRetentionDays = content.RevisionRetentionDays
+		s.database.ContactSheetPresets = append([]ContactSheetPreset(nil), content.ContactSheetPresets...)
+	}
+	if content.Version >= 7 {
+		s.database.SiteSettings.ProjectIndexLayout = normalizeProjectIndexLayout(content.ProjectIndexLayout)
+	} else if content.Version >= 4 {
+		s.database.SiteSettings.ProjectIndexLayout = normalizeProjectIndexLayout(s.database.SiteSettings.ProjectIndexLayout)
 	}
 	if len(s.database.Users) > 0 && strings.TrimSpace(content.OwnerAvatarPath) != "" {
 		s.database.Users[0].AvatarPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(content.OwnerAvatarPath), "/"))

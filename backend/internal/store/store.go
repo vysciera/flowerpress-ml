@@ -21,8 +21,10 @@ var (
 
 const (
 	ProjectTypeArticle     = "Article"
+	ProjectTypeDocument    = "Document"
 	ProjectTypeCollection  = "Collection"
 	ProjectTypeArtifact    = "Artifact"
+	ProjectTypeApplication = "Application"
 	ProjectStatusDraft     = "Draft"
 	ProjectStatusPublished = "Published"
 	ProjectStatusUnlisted  = "Unlisted"
@@ -44,6 +46,11 @@ const (
 	ArtifactSubtypeImage = "image"
 	ArtifactSubtypeAudio = "audio"
 	ArtifactSubtypeFile  = "file"
+
+	ApplicationStatusOnline      = "online"
+	ApplicationStatusStarting    = "starting"
+	ApplicationStatusOffline     = "offline"
+	ApplicationStatusUnavailable = "unavailable"
 )
 
 var (
@@ -74,6 +81,7 @@ type database struct {
 	MediaAssets                []MediaAsset             `json:"media_assets,omitempty"`
 	Exhibitions                []Exhibition             `json:"exhibitions,omitempty"`
 	ReviewLinks                []ReviewLink             `json:"review_links,omitempty"`
+	ExhibitionReviewLinks      []ExhibitionReviewLink   `json:"exhibition_review_links,omitempty"`
 	AuditLog                   []AuditEntry             `json:"audit_log,omitempty"`
 	SiteSettings               SiteSettings             `json:"site_settings,omitempty"`
 	HouseNodeSettings          []HouseNodeSetting       `json:"house_node_settings,omitempty"`
@@ -91,6 +99,8 @@ type database struct {
 	WeeklyShowcaseSavedAt      time.Time                `json:"weekly_showcase_saved_at,omitempty"`
 	TransmissionMOTDs          []TransmissionMOTD       `json:"transmission_motds,omitempty"`
 	ScrollLaboratory           ScrollLaboratorySettings `json:"scroll_laboratory,omitempty"`
+	RevisionRetentionDays      int                      `json:"revision_retention_days,omitempty"`
+	ContactSheetPresets        []ContactSheetPreset     `json:"contact_sheet_presets,omitempty"`
 	LastRestoreRehearsal       RestoreRehearsal         `json:"last_restore_rehearsal,omitempty"`
 	About                      AboutPage                `json:"about"`
 }
@@ -193,6 +203,10 @@ func (s *Store) UserCount() int {
 
 func (s *Store) repairAndNormalize() bool {
 	changed := false
+	if s.database.RevisionRetentionDays < 0 || s.database.RevisionRetentionDays > maxRevisionRetentionDays {
+		s.database.RevisionRetentionDays = 0
+		changed = true
+	}
 	for i := range s.database.Users {
 		u := &s.database.Users[i]
 		if u.ID >= s.database.NextUserID {
@@ -269,6 +283,12 @@ func (s *Store) repairAndNormalize() bool {
 			changed = true
 		}
 	}
+	for _, link := range s.database.ExhibitionReviewLinks {
+		if link.ID >= s.database.NextReviewLinkID {
+			s.database.NextReviewLinkID = link.ID + 1
+			changed = true
+		}
+	}
 	for _, entry := range s.database.AuditLog {
 		if entry.ID >= s.database.NextAuditID {
 			s.database.NextAuditID = entry.ID + 1
@@ -330,6 +350,9 @@ func (s *Store) repairAndNormalize() bool {
 		changed = true
 	}
 	if s.ensureMediaAssetsLocked() {
+		changed = true
+	}
+	if s.pruneExpiredRevisionsLocked(time.Now().UTC()) {
 		changed = true
 	}
 	return changed

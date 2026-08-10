@@ -4,6 +4,7 @@ import FlashMessage from '../components/FlashMessage.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import PreviewDialog from '../components/PreviewDialog.vue'
 import { api, apiUpload } from '../lib/api.js'
+import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { renderMarkdown } from '../lib/text.js'
 import { askConfirm } from '../state/confirm.js'
 import { navigate, navigationGuard, routeClick } from '../state/router.js'
@@ -103,13 +104,13 @@ async function removeImage() {
   if (!confirmed) return
   if (form.imageURL.startsWith('blob:')) URL.revokeObjectURL(form.imageURL)
   form.image = null
-  form.imageURL = form.userPhotoURL || ''
-  form.imageTitle = form.userPhotoURL ? 'untitled' : ''
+  form.imageURL = DEFAULT_IMAGE_URL
+  form.imageTitle = 'untitled'
   form.imageDate = ''
   form.imageDescription = ''
-  form.imageAltText = form.userPhotoURL ? 'User photo' : ''
+  form.imageAltText = 'Flowerpress default image'
   form.removeImage = true
-  form.usingUserPhoto = Boolean(form.userPhotoURL)
+  form.usingUserPhoto = false
 }
 async function save(action) {
   saving.value = true
@@ -184,11 +185,11 @@ async function restoreRevision(revision) {
       <p class="autosave-status">{{ autosavedAt ? `local autosave: ${new Date(autosavedAt).toLocaleTimeString()}` : 'local autosave begins after the first change' }}</p>
       <section><h2>1. about text</h2><MarkdownEditor v-model="form.text" :rows="24" aria-label="About page text" :internal-links="projects" /></section>
       <section class="about-image-editor-section">
-        <h2>2. about image</h2><p class="about-image-source-note">{{ form.usingUserPhoto ? 'Using the account user photo. Upload an image here to use a different About image.' : 'Using a dedicated About image.' }}</p>
+        <h2>2. about image</h2><p class="about-image-source-note">{{ form.imageURL === DEFAULT_IMAGE_URL ? 'Using the bundled Flowerpress default image. Upload an image here to use a dedicated About image.' : 'Using a dedicated About image.' }}</p>
         <div class="about-image-editor-grid">
           <div>
             <img v-if="form.imageURL" class="about-editor-image" :src="form.imageURL" :alt="form.imageAltText || form.imageTitle || 'Current About image'">
-            <div class="editor-actions"><input type="file" accept="image/jpeg,image/png,image/gif,image/webp" @change="selectImage"><button v-if="form.imageURL && !form.usingUserPhoto" type="button" @click="removeImage">use user photo</button></div>
+            <div class="editor-actions"><input type="file" accept="image/jpeg,image/png,image/gif,image/webp" @change="selectImage"><button v-if="form.imageURL !== DEFAULT_IMAGE_URL" type="button" @click="removeImage">use default image</button></div>
           </div>
           <div class="about-image-metadata-fields">
             <label>image title<input v-model="form.imageTitle" :disabled="!form.imageURL" placeholder="untitled when blank"></label>

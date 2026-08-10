@@ -3,15 +3,23 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../lib/api.js'
 import { renderMarkdown } from '../lib/text.js'
 import { openLightbox } from '../state/lightbox.js'
-import { route, routeClick } from '../state/router.js'
+import { navigate, query, route, routeClick } from '../state/router.js'
+import { session } from '../state/session.js'
 
 const slug = decodeURIComponent(route.path.match(/^\/exhibitions\/([^/]+)\/?$/)?.[1] || '')
 const exhibition = ref(null)
+const reviewToken = query('review')
 const loading = ref(true)
 const error = ref('')
 const lightboxItems = computed(() => (exhibition.value?.items || []).map((item) => item.image || item.project.thumbnail_image).filter(Boolean))
 onMounted(async () => {
-  try { exhibition.value = (await api(`/api/exhibitions/${encodeURIComponent(slug)}`)).exhibition; document.title = `${exhibition.value.title} — new origami.` }
+  try {
+    const suffix = reviewToken ? `?review=${encodeURIComponent(reviewToken)}` : ''
+    const data = await api(`/api/exhibitions/${encodeURIComponent(slug)}${suffix}`, { cache: 'no-store' })
+    exhibition.value = data.exhibition
+    if (data.redirected) await navigate(`${exhibition.value.link_url}${suffix}`, { replace: true, bypassGuard: true })
+    document.title = `${exhibition.value.title} — new origami.`
+  }
   catch (caught) { error.value = caught.message }
   finally { loading.value = false }
 })
@@ -25,7 +33,7 @@ function open(item) {
   <section class="exhibition-page">
     
     <template v-if="exhibition">
-      <div class="page-tools"><a href="/exhibitions" @click="routeClick($event, '/exhibitions')">← exhibitions</a></div>
+      <div class="page-tools"><a href="/exhibitions" @click="routeClick($event, '/exhibitions')">← exhibitions</a><a v-if="session.authenticated" class="html-button" :href="`/account/exhibitions?edit=${encodeURIComponent(exhibition.slug)}`" @click="routeClick($event, `/account/exhibitions?edit=${encodeURIComponent(exhibition.slug)}`)">edit</a></div>
       <header><h1>{{ exhibition.title }}</h1></header>
       <div v-if="exhibition.text" class="markdown-body exhibition-intro" v-html="renderMarkdown(exhibition.text)"></div>
       <div class="exhibition-sequence">
