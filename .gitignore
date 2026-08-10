@@ -7,6 +7,7 @@ backend/.env
 backend/bin/
 backend/cmd/server/webdist/*
 !backend/cmd/server/webdist/index.html
+backend/data/
 
 frontend/.env
 frontend/node_modules/
