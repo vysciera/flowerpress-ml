@@ -79,12 +79,41 @@ function isBlockStart(lines, index) {
     || (line.includes('|') && /^\s*\|?\s*:?-{3,}:?/.test(next))
 }
 
-function renderBlocks(lines, footnotes, headingCounts) {
+function articleImageHTML(image, requestedID = '') {
+  if (!image) return ''
+  const id = String(image.id || requestedID || '').trim()
+  const layout = ['left', 'right', 'wide', 'full', 'center'].includes(String(image.article_layout || '').toLowerCase())
+    ? String(image.article_layout).toLowerCase()
+    : 'center'
+  const rawSrc = image.preview || image.poster_url || image.url || ''
+  const src = /^blob:/i.test(rawSrc) ? rawSrc : safeURL(rawSrc)
+  if (!src || src === '#') return ''
+  const alt = image.alt_text || image.title || 'Article image'
+  const captionParts = []
+  if (image.title) captionParts.push(`<strong>${inlineMarkdown(image.title)}</strong>`)
+  if (image.date) captionParts.push(`<i>${inlineMarkdown(image.date)}</i>`)
+  if (image.description) captionParts.push(`<span>${inlineMarkdown(image.description)}</span>`)
+  const focalX = Number(image.focal_x) > 0 && Number(image.focal_x) <= 100 ? Number(image.focal_x) : 50
+  const focalY = Number(image.focal_y) > 0 && Number(image.focal_y) <= 100 ? Number(image.focal_y) : 50
+  return `<figure${id ? ` id="image-${escapeHTML(id)}"` : ''} class="article-inline-image article-inline-image--${layout}"><img src="${escapeHTML(src)}" alt="${escapeHTML(alt)}" loading="lazy" style="object-position:${focalX}% ${focalY}%">${captionParts.length ? `<figcaption>${captionParts.join('')}</figcaption>` : ''}</figure>`
+}
+
+function renderBlocks(lines, footnotes, headingCounts, options = {}) {
   const output = []
   let index = 0
   while (index < lines.length) {
     const line = lines[index]
     if (/^\s*$/.test(line)) { index += 1; continue }
+
+    const imageDirective = line.match(/^\s*:::\s*image\s+([A-Za-z0-9._:-]+)\s*$/i)
+    if (imageDirective) {
+      const id = imageDirective[1]
+      const image = (options.images || []).find((item) => String(item.id) === id)
+      const html = articleImageHTML(image, id)
+      if (html) output.push(html)
+      index += 1
+      continue
+    }
 
     const alignment = line.match(/^\s*:::\s*align-(left|center|right)\s*$/i)
     if (alignment) {
@@ -92,7 +121,7 @@ function renderBlocks(lines, footnotes, headingCounts) {
       index += 1
       while (index < lines.length && !/^\s*:::\s*$/.test(lines[index])) inner.push(lines[index++])
       if (index < lines.length) index += 1
-      output.push(`<div class="markdown-align markdown-align--${alignment[1].toLowerCase()}">${renderBlocks(inner, footnotes, headingCounts)}</div>`)
+      output.push(`<div class="markdown-align markdown-align--${alignment[1].toLowerCase()}">${renderBlocks(inner, footnotes, headingCounts, options)}</div>`)
       continue
     }
     if (/^\s*:::\s*pagebreak\s*$|^\s*<!--\s*pagebreak\s*-->\s*$/i.test(line)) {
@@ -135,7 +164,7 @@ function renderBlocks(lines, footnotes, headingCounts) {
     if (/^\s{0,3}>/.test(line)) {
       const quoted = []
       while (index < lines.length && /^\s{0,3}>/.test(lines[index])) quoted.push(lines[index++].replace(/^\s{0,3}>\s?/, ''))
-      output.push(`<blockquote>${renderBlocks(quoted, footnotes, headingCounts)}</blockquote>`)
+      output.push(`<blockquote>${renderBlocks(quoted, footnotes, headingCounts, options)}</blockquote>`)
       continue
     }
 
@@ -176,7 +205,7 @@ function renderBlocks(lines, footnotes, headingCounts) {
   return output.join('')
 }
 
-export function renderMarkdown(value) {
+export function renderMarkdown(value, options = {}) {
   const source = preprocessInternalLinks(String(value || '')).replace(/\r\n?/g, '\n')
   const footnotes = {}
   const lines = []
@@ -185,7 +214,7 @@ export function renderMarkdown(value) {
     if (definition) footnotes[definition[1]] = definition[2]
     else lines.push(line)
   })
-  let html = renderBlocks(lines, footnotes, new Map())
+  let html = renderBlocks(lines, footnotes, new Map(), options)
   const usedFootnotes = Object.entries(footnotes).filter(([id]) => source.includes(`[^${id}]`))
   if (usedFootnotes.length) {
     html += `<section class="footnotes"><hr><ol>${usedFootnotes.map(([id, text]) => `<li id="fn-${id}">${inlineMarkdown(text, footnotes)} <a href="#fnref-${id}" aria-label="Back to reference">↩</a></li>`).join('')}</ol></section>`
@@ -215,4 +244,8 @@ export function markdownStats(value) {
   const plain = String(value || '').replace(/```[\s\S]*?```/g, ' ').replace(/[#>*_~`\[\]()|:-]/g, ' ')
   const words = plain.trim() ? plain.trim().split(/\s+/).length : 0
   return { words, characters: String(value || '').length, minutes: Math.max(1, Math.ceil(words / 220)) }
+}
+
+export function articleImageReferences(value) {
+  return [...String(value || '').matchAll(/^\s*:::\s*image\s+([A-Za-z0-9._:-]+)\s*$/gim)].map((match) => match[1])
 }

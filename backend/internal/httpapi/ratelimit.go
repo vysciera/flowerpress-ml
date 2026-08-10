@@ -22,15 +22,46 @@ func newRateLimiter() *rateLimiter {
 	return &rateLimiter{entries: make(map[string]rateEntry)}
 }
 
-func clientAddress(r *http.Request) string {
-	if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); forwarded != "" {
+func remoteIP(remoteAddr string) net.IP {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
+	}
+	return net.ParseIP(strings.Trim(host, "[]"))
+}
+
+func trustedProxyPeer(remoteAddr string) bool {
+	ip := remoteIP(remoteAddr)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
+func lastForwardedIP(value string) string {
+	forwarded := ""
+	for _, candidate := range strings.Split(value, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if ip := net.ParseIP(candidate); ip != nil {
+			forwarded = ip.String()
+		}
+	}
+	return forwarded
+}
+
+func (s *Server) clientAddress(r *http.Request) string {
+	peer := remoteIP(r.RemoteAddr)
+	peerAddress := strings.TrimSpace(r.RemoteAddr)
+	if peer != nil {
+		peerAddress = peer.String()
+	}
+	if !s.config.TrustProxy || !trustedProxyPeer(r.RemoteAddr) {
+		return peerAddress
+	}
+	if forwarded := lastForwardedIP(r.Header.Get("X-Forwarded-For")); forwarded != "" {
 		return forwarded
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+	if realIP := lastForwardedIP(r.Header.Get("X-Real-IP")); realIP != "" {
+		return realIP
 	}
-	return r.RemoteAddr
+	return peerAddress
 }
 
 func (l *rateLimiter) allow(key string, maximum int, window time.Duration, now time.Time) bool {
@@ -58,9 +89,9 @@ func (l *rateLimiter) allow(key string, maximum int, window time.Duration, now t
 
 func (s *Server) rateLimit(bucket string, maximum int, window time.Duration, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := bucket + ":" + clientAddress(r)
+		key := bucket + ":" + s.clientAddress(r)
 		if !s.limiter.allow(key, maximum, window, time.Now()) {
-			s.store.AppendAudit("anonymous", "rate-limit", bucket, "", map[string]any{"remote_address": clientAddress(r)})
+			s.store.AppendAudit("anonymous", "rate-limit", bucket, "", map[string]any{"remote_address": s.clientAddress(r)})
 			w.Header().Set("Retry-After", "60")
 			writeError(w, http.StatusTooManyRequests, "too many attempts; try again later")
 			return

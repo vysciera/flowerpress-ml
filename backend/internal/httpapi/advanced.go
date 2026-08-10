@@ -32,6 +32,9 @@ func (s *Server) advancedRoutes() {
 	s.mux.HandleFunc("POST /api/exhibitions", s.requireCSRF(s.requireUser(s.saveExhibition)))
 	s.mux.HandleFunc("PUT /api/exhibitions/{slug}", s.requireCSRF(s.requireUser(s.saveExhibition)))
 	s.mux.HandleFunc("DELETE /api/exhibitions/{slug}", s.requireCSRF(s.requireUser(s.deleteExhibition)))
+	s.mux.HandleFunc("GET /api/exhibitions/{slug}/review-links", s.requireUser(s.listExhibitionReviewLinks))
+	s.mux.HandleFunc("POST /api/exhibitions/{slug}/review-links", s.requireCSRF(s.requireUser(s.createExhibitionReviewLink)))
+	s.mux.HandleFunc("DELETE /api/exhibitions/{slug}/review-links/{id}", s.requireCSRF(s.requireUser(s.revokeExhibitionReviewLink)))
 
 	s.mux.HandleFunc("GET /api/projects/{slug}/review-links", s.requireUser(s.listReviewLinks))
 	s.mux.HandleFunc("POST /api/projects/{slug}/review-links", s.requireCSRF(s.requireUser(s.createReviewLink)))
@@ -58,7 +61,17 @@ func (s *Server) listExhibitions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getExhibition(w http.ResponseWriter, r *http.Request) {
 	_, signedIn := s.currentUser(r)
-	exhibition, err := s.store.ExhibitionBySlug(strings.TrimSpace(r.PathValue("slug")), signedIn)
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	reviewToken := strings.TrimSpace(r.URL.Query().Get("review"))
+	includePrivate := signedIn
+	if !signedIn && reviewToken != "" {
+		candidate, redirected, err := s.store.ExhibitionBySlugWithRedirect(slug, true)
+		if err == nil && s.store.ValidateExhibitionReviewToken(candidate.ID, reviewToken) {
+			writeJSON(w, http.StatusOK, map[string]any{"exhibition": candidate, "redirected": redirected, "review": true})
+			return
+		}
+	}
+	exhibition, redirected, err := s.store.ExhibitionBySlugWithRedirect(slug, includePrivate)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "exhibition not found")
 		return
@@ -67,7 +80,7 @@ func (s *Server) getExhibition(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"exhibition": exhibition})
+	writeJSON(w, http.StatusOK, map[string]any{"exhibition": exhibition, "redirected": redirected})
 }
 
 func parseExhibitionTime(raw string) (time.Time, error) {
@@ -85,14 +98,16 @@ func parseExhibitionTime(raw string) (time.Time, error) {
 
 func (s *Server) saveExhibition(w http.ResponseWriter, r *http.Request, user store.User) {
 	var input struct {
-		ID       int64                  `json:"id"`
-		Title    string                 `json:"title"`
-		Slug     string                 `json:"slug"`
-		Text     string                 `json:"text"`
-		Status   string                 `json:"status"`
-		Items    []store.ExhibitionItem `json:"items"`
-		StartsAt string                 `json:"starts_at"`
-		EndsAt   string                 `json:"ends_at"`
+		ID                int64                  `json:"id"`
+		Title             string                 `json:"title"`
+		Slug              string                 `json:"slug"`
+		Text              string                 `json:"text"`
+		Status            string                 `json:"status"`
+		CuratedProjectIDs []int64                `json:"curated_project_ids"`
+		Items             []store.ExhibitionItem `json:"items"`
+		StartsAt          string                 `json:"starts_at"`
+		EndsAt            string                 `json:"ends_at"`
+		PreserveRedirect  *bool                  `json:"preserve_redirect,omitempty"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -120,7 +135,11 @@ func (s *Server) saveExhibition(w http.ResponseWriter, r *http.Request, user sto
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	exhibition, err := s.store.SaveExhibition(store.Exhibition{ID: input.ID, Title: input.Title, Slug: input.Slug, Text: input.Text, Status: input.Status, Items: input.Items, StartsAt: startsAt, EndsAt: endsAt})
+	preserveRedirect := true
+	if input.PreserveRedirect != nil {
+		preserveRedirect = *input.PreserveRedirect
+	}
+	exhibition, err := s.store.SaveExhibitionWithRedirect(store.Exhibition{ID: input.ID, Title: input.Title, Slug: input.Slug, Text: input.Text, Status: input.Status, CuratedProjectIDs: input.CuratedProjectIDs, Items: input.Items, StartsAt: startsAt, EndsAt: endsAt}, preserveRedirect)
 	if errors.Is(err, store.ErrSlugTaken) {
 		writeError(w, http.StatusConflict, "exhibition slug is already in use")
 		return
@@ -150,6 +169,116 @@ func (s *Server) deleteExhibition(w http.ResponseWriter, r *http.Request, user s
 	}
 	s.audit(user, "delete", "exhibition", strconv.FormatInt(exhibition.ID, 10), map[string]any{"slug": exhibition.Slug})
 	writeJSON(w, http.StatusOK, map[string]string{"message": "exhibition deleted"})
+}
+
+func (s *Server) exhibitionFromPath(w http.ResponseWriter, r *http.Request) (store.PublicExhibition, bool) {
+	exhibition, err := s.store.ExhibitionBySlug(strings.TrimSpace(r.PathValue("slug")), true)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "exhibition not found")
+		return store.PublicExhibition{}, false
+	}
+	if err != nil {
+		s.internalError(w, err)
+		return store.PublicExhibition{}, false
+	}
+	return exhibition, true
+}
+
+func (s *Server) listExhibitionReviewLinks(w http.ResponseWriter, r *http.Request, _ store.User) {
+	exhibition, ok := s.exhibitionFromPath(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"review_links": s.store.ExhibitionReviewLinks(exhibition.ID)})
+}
+
+func parseReviewExpiration(expiresIn int, expiresUnit, expiresAtRaw string) (time.Time, error) {
+	unit := strings.ToLower(strings.TrimSpace(expiresUnit))
+	if unit == "never" || (expiresIn == 0 && strings.TrimSpace(expiresAtRaw) == "") {
+		return time.Time{}, nil
+	}
+	if expiresIn > 0 {
+		if expiresIn > 365 {
+			return time.Time{}, errors.New("review expiration is too long")
+		}
+		var duration time.Duration
+		switch unit {
+		case "hour", "hours":
+			duration = time.Duration(expiresIn) * time.Hour
+		case "day", "days":
+			duration = time.Duration(expiresIn) * 24 * time.Hour
+		case "week", "weeks":
+			duration = time.Duration(expiresIn) * 7 * 24 * time.Hour
+		default:
+			return time.Time{}, errors.New("review expiration unit must be hours, days, weeks, or never")
+		}
+		if duration > 365*24*time.Hour {
+			return time.Time{}, errors.New("review expiration cannot exceed one year")
+		}
+		return time.Now().UTC().Add(duration), nil
+	}
+	expiresAt, err := parseOptionalTime(expiresAtRaw)
+	if err != nil || (!expiresAt.IsZero() && !expiresAt.After(time.Now().UTC())) {
+		return time.Time{}, errors.New("review expiration is invalid")
+	}
+	return expiresAt, nil
+}
+
+func (s *Server) createExhibitionReviewLink(w http.ResponseWriter, r *http.Request, user store.User) {
+	exhibition, ok := s.exhibitionFromPath(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		Label       string `json:"label"`
+		ExpiresIn   int    `json:"expires_in"`
+		ExpiresUnit string `json:"expires_unit"`
+		ExpiresAt   string `json:"expires_at,omitempty"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	expiresAt, err := parseReviewExpiration(input.ExpiresIn, input.ExpiresUnit, input.ExpiresAt)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	token := randomFilename() + randomFilename()
+	link, err := s.store.CreateExhibitionReviewLink(exhibition.ID, input.Label, store.HashReviewToken(token), expiresAt)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	publicLink := store.PublicExhibitionReviewLink{ID: link.ID, ExhibitionID: link.ExhibitionID, Label: link.Label, CreatedAt: link.CreatedAt}
+	if !link.ExpiresAt.IsZero() {
+		expires := link.ExpiresAt
+		publicLink.ExpiresAt = &expires
+	}
+	url := exhibition.LinkURL + "?review=" + token
+	s.audit(user, "create", "exhibition-review-link", strconv.FormatInt(link.ID, 10), map[string]any{"exhibition_id": exhibition.ID, "expires_at": expiresAt})
+	writeJSON(w, http.StatusCreated, map[string]any{"message": "review link created", "review_link": publicLink, "url": url})
+}
+
+func (s *Server) revokeExhibitionReviewLink(w http.ResponseWriter, r *http.Request, user store.User) {
+	exhibition, ok := s.exhibitionFromPath(w, r)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "review link id is invalid")
+		return
+	}
+	if err := s.store.RevokeExhibitionReviewLink(exhibition.ID, id); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "review link not found")
+		return
+	} else if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	s.audit(user, "revoke", "exhibition-review-link", strconv.FormatInt(id, 10), map[string]any{"exhibition_id": exhibition.ID})
+	writeJSON(w, http.StatusOK, map[string]string{"message": "review link revoked"})
 }
 
 func (s *Server) listReviewLinks(w http.ResponseWriter, r *http.Request, _ store.User) {

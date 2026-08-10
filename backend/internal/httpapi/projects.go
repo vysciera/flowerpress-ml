@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,23 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	_, signedIn := s.currentUser(r)
 	includeDrafts := signedIn && r.URL.Query().Get("admin") == "1"
 	items := s.store.Projects(includeDrafts)
+	typeFilter := strings.TrimSpace(r.URL.Query().Get("type"))
+	if typeFilter != "" {
+		wanted := map[string]bool{}
+		for _, value := range strings.Split(typeFilter, ",") {
+			value = strings.TrimSpace(value)
+			if value != "" {
+				wanted[strings.ToLower(value)] = true
+			}
+		}
+		filtered := make([]store.Project, 0, len(items))
+		for _, item := range items {
+			if wanted[strings.ToLower(item.Type)] {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
+	}
 	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
 	if statusFilter != "" {
 		if !signedIn {
@@ -63,11 +81,25 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 			public.Text = ""
 			public.Images = nil
 			public.ImageURLs = nil
+			public.ApplicationID = ""
+			public.ApplicationURL = ""
+			public.ApplicationStatus = ""
 		}
 		projects = append(projects, public)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "page": page, "pages": pages, "total": total, "limit": limit})
 }
+
+func (s *Server) listArticles(w http.ResponseWriter, r *http.Request) {
+	clone := r.Clone(r.Context())
+	urlCopy := *r.URL
+	query := urlCopy.Query()
+	query.Set("type", store.ProjectTypeArticle)
+	urlCopy.RawQuery = query.Encode()
+	clone.URL = &urlCopy
+	s.listProjects(w, clone)
+}
+
 func parsePositiveInt(raw string, fallback int) int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 {
@@ -85,6 +117,10 @@ func (s *Server) projectFromPath(w http.ResponseWriter, r *http.Request) (store.
 	if id, err := strconv.ParseInt(slug, 10, 64); err == nil && id > 0 {
 		p, err := s.store.ProjectByID(id)
 		if err == nil {
+			if strings.HasPrefix(r.URL.Path, "/api/articles/") && p.Type != store.ProjectTypeArticle {
+				writeError(w, http.StatusNotFound, "article not found")
+				return store.Project{}, false, false
+			}
 			return p, p.ResourceKey() != slug, true
 		}
 	}
@@ -95,6 +131,10 @@ func (s *Server) projectFromPath(w http.ResponseWriter, r *http.Request) (store.
 	}
 	if err != nil {
 		s.internalError(w, err)
+		return store.Project{}, false, false
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/articles/") && project.Type != store.ProjectTypeArticle {
+		writeError(w, http.StatusNotFound, "article not found")
 		return store.Project{}, false, false
 	}
 	return project, redirected, true
@@ -174,6 +214,9 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 		public.Text = ""
 		public.Images = nil
 		public.ImageURLs = nil
+		public.ApplicationID = ""
+		public.ApplicationURL = ""
+		public.ApplicationStatus = ""
 		writeJSON(w, http.StatusLocked, map[string]any{"message": "project password required", "password_required": true, "project": public, "redirected": redirected})
 		return
 	}
@@ -202,7 +245,7 @@ func (s *Server) unlockProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(display.PasswordHash) == "" || !auth.CheckPassword(display.PasswordHash, input.Password) {
-		s.store.AppendAudit("anonymous", "failure", "project-unlock", strconv.FormatInt(p.ID, 10), map[string]any{"remote_address": clientAddress(r)})
+		s.store.AppendAudit("anonymous", "failure", "project-unlock", strconv.FormatInt(p.ID, 10), map[string]any{"remote_address": s.clientAddress(r)})
 		writeError(w, http.StatusUnauthorized, "project password is invalid")
 		return
 	}
@@ -212,6 +255,13 @@ func (s *Server) unlockProject(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, s.projectResponse(display, redirected, !display.HideBacklinks))
 }
+func projectResourceKind(r *http.Request) string {
+	if strings.HasPrefix(r.URL.Path, "/api/articles") {
+		return "article"
+	}
+	return "project"
+}
+
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request, user store.User) {
 	if !s.parseProjectMultipart(w, r) {
 		return
@@ -331,8 +381,9 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, user stor
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	s.audit(user, "create", "project", strconv.FormatInt(created.ID, 10), map[string]any{"route": created.Public().LinkURL, "status": created.Status})
-	writeJSON(w, http.StatusCreated, map[string]any{"message": "project created", "project": created.Public()})
+	resourceKind := projectResourceKind(r)
+	s.audit(user, "create", resourceKind, strconv.FormatInt(created.ID, 10), map[string]any{"route": created.Public().LinkURL, "status": created.Status})
+	writeJSON(w, http.StatusCreated, map[string]any{"message": resourceKind + " created", "project": created.Public()})
 }
 
 func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -458,7 +509,11 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, user stor
 	replacement.Images = images
 	replacement.ThumbnailPath = thumbnailPath
 	replacement.ThumbnailImageID = thumbnailImageID
-	updated, err := s.store.UpdateProject(existing.ID, replacement)
+	preserveRedirect := true
+	if raw := strings.TrimSpace(r.FormValue("preserve_redirect")); raw != "" {
+		preserveRedirect = raw != "0" && !strings.EqualFold(raw, "false")
+	}
+	updated, err := s.store.UpdateProjectWithRedirect(existing.ID, replacement, preserveRedirect)
 	if errors.Is(err, store.ErrSlugTaken) {
 		s.removeUnusedUploads(projectImagePaths(newImages))
 		removeUpload(s.config.DataDir, uploadedThumbnail)
@@ -475,8 +530,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, user stor
 	}
 	s.removeUnusedUploads(removedImagePaths(existing.AllStoredPaths(), updated.AllStoredPaths()))
 	s.reconcilePublicHouseOrbitSettings()
-	s.audit(user, "update", "project", strconv.FormatInt(updated.ID, 10), map[string]any{"route": updated.Public().LinkURL, "status": updated.Status})
-	writeJSON(w, http.StatusOK, map[string]any{"message": "project updated", "project": updated.Public()})
+	resourceKind := projectResourceKind(r)
+	s.audit(user, "update", resourceKind, strconv.FormatInt(updated.ID, 10), map[string]any{"route": updated.Public().LinkURL, "status": updated.Status})
+	writeJSON(w, http.StatusOK, map[string]any{"message": resourceKind + " updated", "project": updated.Public()})
 }
 
 func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -491,8 +547,9 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, user stor
 	}
 	s.removeUnusedUploads(deleted.AllStoredPaths())
 	s.reconcilePublicHouseOrbitSettings()
-	s.audit(user, "delete", "project", strconv.FormatInt(deleted.ID, 10), map[string]any{"title": deleted.Title})
-	writeJSON(w, http.StatusOK, map[string]string{"message": "project deleted"})
+	resourceKind := projectResourceKind(r)
+	s.audit(user, "delete", resourceKind, strconv.FormatInt(deleted.ID, 10), map[string]any{"title": deleted.Title})
+	writeJSON(w, http.StatusOK, map[string]string{"message": resourceKind + " deleted"})
 }
 
 func (s *Server) duplicateProject(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -575,12 +632,16 @@ func projectFromForm(r *http.Request) (store.Project, error) {
 		DateYear: strings.TrimSpace(r.FormValue("date_year")), Description: strings.TrimSpace(r.FormValue("description")),
 		Text: strings.TrimSpace(r.FormValue("text")), Type: projectType, Status: status, PublishAt: publishAt,
 		SortOrder: sortOrder, Group: strings.TrimSpace(r.FormValue("group")), CollectionView: collectionView, ReadingMode: readingMode, ArtifactLayout: artifactLayout, ArtifactSubtype: artifactSubtype,
+		ApplicationID: strings.TrimSpace(r.FormValue("application_id")), ApplicationURL: strings.TrimSpace(r.FormValue("application_url")), ApplicationStatus: strings.ToLower(strings.TrimSpace(r.FormValue("application_status"))),
 		HideArtifactImageInfo: strings.EqualFold(strings.TrimSpace(r.FormValue("hide_artifact_image_info")), "true") || strings.TrimSpace(r.FormValue("hide_artifact_image_info")) == "1",
 		HideBacklinks:         strings.EqualFold(strings.TrimSpace(r.FormValue("hide_backlinks")), "true") || strings.TrimSpace(r.FormValue("hide_backlinks")) == "1",
 		PasswordHint:          strings.TrimSpace(r.FormValue("password_hint")),
 		ParentProjectID:       parseOptionalInt64(r.FormValue("parent_project_id")),
 		PreviousProjectID:     parseOptionalInt64(r.FormValue("previous_project_id")),
 		NextProjectID:         parseOptionalInt64(r.FormValue("next_project_id")),
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/articles") {
+		project.Type = store.ProjectTypeArticle
 	}
 	if raw := strings.TrimSpace(r.FormValue("related_project_ids")); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &project.RelatedProjectIDs); err != nil {
@@ -595,6 +656,24 @@ func projectFromForm(r *http.Request) (store.Project, error) {
 	}
 	if err := store.ValidateSlug(project.Slug); err != nil {
 		return store.Project{}, err
+	}
+	if project.Type == store.ProjectTypeApplication {
+		switch project.ApplicationStatus {
+		case "":
+			project.ApplicationStatus = store.ApplicationStatusOffline
+		case store.ApplicationStatusOnline, store.ApplicationStatusStarting, store.ApplicationStatusOffline, store.ApplicationStatusUnavailable:
+		default:
+			return store.Project{}, errors.New("application status must be online, starting, offline, or unavailable")
+		}
+		if project.ApplicationURL != "" {
+			parsed, parseErr := url.ParseRequestURI(project.ApplicationURL)
+			if parseErr != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+				return store.Project{}, errors.New("application URL must be an absolute HTTP or HTTPS URL")
+			}
+		}
+	}
+	if len(project.ApplicationID) > 160 || len(project.ApplicationURL) > 2048 {
+		return store.Project{}, errors.New("application binding is too long")
 	}
 	if len(project.Title) > 160 || len(project.DateYear) > 80 || len(project.Description) > 20000 || len(project.Text) > 100000 || len(project.Group) > 120 || len(project.PasswordHint) > 240 {
 		return store.Project{}, errors.New("one or more fields are too long")
@@ -627,12 +706,16 @@ func parseProjectType(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "article":
 		return store.ProjectTypeArticle, nil
+	case "document":
+		return store.ProjectTypeDocument, nil
 	case "collection":
 		return store.ProjectTypeCollection, nil
 	case "artifact":
 		return store.ProjectTypeArtifact, nil
+	case "application":
+		return store.ProjectTypeApplication, nil
 	default:
-		return "", errors.New("project type must be Article, Collection, or Artifact")
+		return "", errors.New("project type must be Article, Document, Collection, Artifact, or Application")
 	}
 }
 
@@ -760,6 +843,13 @@ func validateProjectContent(project store.Project, images []store.ProjectImage, 
 		if imageCount < 1 && assetCount < 1 {
 			return errors.New("add an image, file, or audio asset before publishing")
 		}
+	case store.ProjectTypeApplication:
+		if strings.TrimSpace(project.ApplicationURL) == "" {
+			return errors.New("applications require a public URL before publishing")
+		}
+		if strings.TrimSpace(project.Text) == "" {
+			return errors.New("content is required before publishing")
+		}
 	case store.ProjectTypeCollection:
 		if strings.TrimSpace(project.Text) == "" {
 			return errors.New("content is required before publishing")
@@ -776,14 +866,15 @@ func validateProjectContent(project store.Project, images []store.ProjectImage, 
 }
 
 type projectImageInput struct {
-	ID          string  `json:"id,omitempty"`
-	URL         string  `json:"url,omitempty"`
-	Title       string  `json:"title,omitempty"`
-	Description string  `json:"description,omitempty"`
-	Date        string  `json:"date,omitempty"`
-	AltText     string  `json:"alt_text,omitempty"`
-	FocalX      float64 `json:"focal_x,omitempty"`
-	FocalY      float64 `json:"focal_y,omitempty"`
+	ID            string  `json:"id,omitempty"`
+	URL           string  `json:"url,omitempty"`
+	Title         string  `json:"title,omitempty"`
+	Description   string  `json:"description,omitempty"`
+	Date          string  `json:"date,omitempty"`
+	AltText       string  `json:"alt_text,omitempty"`
+	FocalX        float64 `json:"focal_x,omitempty"`
+	FocalY        float64 `json:"focal_y,omitempty"`
+	ArticleLayout string  `json:"article_layout,omitempty"`
 }
 
 func cleanImageMetadata(input projectImageInput) (store.ProjectImage, error) {
@@ -792,6 +883,12 @@ func cleanImageMetadata(input projectImageInput) (store.ProjectImage, error) {
 	input.Description = strings.TrimSpace(input.Description)
 	input.Date = strings.TrimSpace(input.Date)
 	input.AltText = strings.TrimSpace(input.AltText)
+	input.ArticleLayout = strings.ToLower(strings.TrimSpace(input.ArticleLayout))
+	switch input.ArticleLayout {
+	case "left", "right", "wide", "full", "center":
+	default:
+		input.ArticleLayout = "center"
+	}
 	if len(input.ID) > 160 || len(input.Title) > 240 || len(input.Description) > 5000 || len(input.Date) > 120 || len(input.AltText) > 1000 {
 		return store.ProjectImage{}, errors.New("an image field is too long")
 	}
@@ -801,7 +898,7 @@ func cleanImageMetadata(input projectImageInput) (store.ProjectImage, error) {
 	if input.FocalY <= 0 || input.FocalY > 100 {
 		input.FocalY = 50
 	}
-	return store.ProjectImage{ID: input.ID, Title: input.Title, Description: input.Description, Date: input.Date, AltText: input.AltText, FocalX: input.FocalX, FocalY: input.FocalY}, nil
+	return store.ProjectImage{ID: input.ID, Title: input.Title, Description: input.Description, Date: input.Date, AltText: input.AltText, FocalX: input.FocalX, FocalY: input.FocalY, ArticleLayout: input.ArticleLayout}, nil
 }
 
 func newProjectImageMetadata(form *multipart.Form) ([]store.ProjectImage, error) {

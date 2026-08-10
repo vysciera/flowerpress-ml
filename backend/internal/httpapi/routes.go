@@ -31,6 +31,7 @@ type Config struct {
 	LastFMAPIURL          string
 	LastFMUserAgent       string
 	HTTPClient            *http.Client
+	TrustProxy            bool
 }
 
 type Server struct {
@@ -42,6 +43,7 @@ type Server struct {
 	limiter    *rateLimiter
 	imageQueue chan struct{}
 	restoring  atomic.Bool
+	draining   atomic.Bool
 	httpClient *http.Client
 }
 
@@ -90,6 +92,8 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /healthz", s.health)
+	s.mux.HandleFunc("GET /readyz", s.ready)
 	s.mux.HandleFunc("GET /api/health", s.health)
 	s.mux.HandleFunc("GET /api/healthz", s.health)
 	s.mux.HandleFunc("GET /api/readyz", s.ready)
@@ -102,15 +106,21 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/password-reset", s.rateLimit("password-reset", 4, 15*time.Minute, s.requireCSRF(s.passwordReset)))
 
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)
+	s.mux.HandleFunc("GET /api/articles", s.listArticles)
 	s.mux.HandleFunc("GET /api/house", s.houseTopology)
 	s.mux.HandleFunc("GET /api/internal-topology", s.houseTopology)
 	s.mux.HandleFunc("GET /api/account/house", s.requireUser(s.houseTopologyAdmin))
 	s.mux.HandleFunc("PUT /api/account/house", s.requireCSRF(s.requireUser(s.updateHouseTopology)))
 	s.mux.HandleFunc("GET /api/projects/{slug}", s.getProject)
+	s.mux.HandleFunc("GET /api/articles/{slug}", s.getProject)
 	s.mux.HandleFunc("POST /api/projects/{slug}/unlock", s.rateLimit("project-unlock", 12, 15*time.Minute, s.requireCSRF(s.unlockProject)))
+	s.mux.HandleFunc("POST /api/articles/{slug}/unlock", s.rateLimit("article-unlock", 12, 15*time.Minute, s.requireCSRF(s.unlockProject)))
 	s.mux.HandleFunc("POST /api/projects", s.requireCSRF(s.requireUser(s.createProject)))
+	s.mux.HandleFunc("POST /api/articles", s.requireCSRF(s.requireUser(s.createProject)))
 	s.mux.HandleFunc("PUT /api/projects/{slug}", s.requireCSRF(s.requireUser(s.updateProject)))
+	s.mux.HandleFunc("PUT /api/articles/{slug}", s.requireCSRF(s.requireUser(s.updateProject)))
 	s.mux.HandleFunc("DELETE /api/projects/{slug}", s.requireCSRF(s.requireUser(s.deleteProject)))
+	s.mux.HandleFunc("DELETE /api/articles/{slug}", s.requireCSRF(s.requireUser(s.deleteProject)))
 	s.mux.HandleFunc("POST /api/projects/{slug}/duplicate", s.requireCSRF(s.requireUser(s.duplicateProject)))
 	s.mux.HandleFunc("GET /api/projects/{slug}/revisions", s.requireUser(s.listProjectRevisions))
 	s.mux.HandleFunc("POST /api/projects/{slug}/revisions/{revision}", s.requireCSRF(s.requireUser(s.restoreProjectRevision)))
@@ -133,6 +143,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/account/photo", s.requireCSRF(s.requireUser(s.deleteUserPhoto)))
 	s.mux.HandleFunc("PUT /api/account/password", s.requireCSRF(s.requireUser(s.updatePassword)))
 	s.mux.HandleFunc("POST /api/account/recovery-key", s.requireCSRF(s.requireUser(s.regenerateRecoveryKey)))
+	s.mux.HandleFunc("GET /api/account/revision-retention", s.requireUser(s.getRevisionRetention))
+	s.mux.HandleFunc("PUT /api/account/revision-retention", s.requireCSRF(s.requireUser(s.updateRevisionRetention)))
 	s.mux.HandleFunc("DELETE /api/account/projects", s.requireCSRF(s.requireUser(s.deleteAllProjects)))
 	s.mux.HandleFunc("DELETE /api/account", s.requireCSRF(s.requireUser(s.deleteAccount)))
 	s.mux.HandleFunc("GET /api/media", s.requireUser(s.listMedia))
@@ -161,10 +173,16 @@ func (s *Server) routes() {
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": s.config.Version, "commit": s.config.Commit})
 }
 
 func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.draining.Load() {
+		writeError(w, http.StatusServiceUnavailable, "application is shutting down")
+		return
+	}
 	if s.restoring.Load() {
 		writeError(w, http.StatusServiceUnavailable, "archive restore is in progress")
 		return
@@ -177,7 +195,14 @@ func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "data directory is not writable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready", "version": s.config.Version, "commit": s.config.Commit})
+}
+
+// BeginShutdown marks the application unavailable to readiness probes before
+// the HTTP listener is drained. Container orchestrators can stop routing new
+// work while in-flight requests complete through http.Server.Shutdown.
+func (s *Server) BeginShutdown() {
+	s.draining.Store(true)
 }
 
 func (s *Server) serveFrontend(w http.ResponseWriter, r *http.Request) {

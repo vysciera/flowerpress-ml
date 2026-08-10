@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api } from '../lib/api.js'
 import { askConfirm } from '../state/confirm.js'
@@ -18,11 +18,38 @@ const forms = reactive({
 const message = ref('')
 const error = ref('')
 const recovery = ref('')
+const revisionRetentionDays = ref(0)
+const revisionMaxPerResource = ref(50)
 
 function resetMessages() {
   message.value = ''
   error.value = ''
 }
+async function loadRevisionRetention() {
+  try {
+    const data = await api('/api/account/revision-retention')
+    revisionRetentionDays.value = Number(data.days) || 0
+    revisionMaxPerResource.value = Number(data.max_per_resource) || 50
+  } catch (caught) {
+    error.value = caught.message
+  }
+}
+async function saveRevisionRetention() {
+  resetMessages()
+  try {
+    const days = Math.max(0, Math.min(3650, Math.trunc(Number(revisionRetentionDays.value) || 0)))
+    const data = await api('/api/account/revision-retention', {
+      method: 'PUT',
+      body: JSON.stringify({ days }),
+    })
+    revisionRetentionDays.value = data.days
+    revisionMaxPerResource.value = data.max_per_resource || 50
+    message.value = data.message || 'revision retention updated'
+  } catch (caught) {
+    error.value = caught.message
+  }
+}
+onMounted(loadRevisionRetention)
 async function updateUsername() {
   resetMessages()
   try {
@@ -145,8 +172,17 @@ async function deleteAccount() {
         <div v-if="recovery" class="recovery-screen compact"><output>{{ recovery }}</output><p>store this key somewhere safe. it will <u>not</u> be shown again.</p></div>
       </section>
 
+      <section class="settings-panel settings-panel--wide">
+        <header><span>04</span><div><h2>revision retention</h2><p>control how long saved revision snapshots remain available.</p></div></header>
+        <form class="settings-inline-form" @submit.prevent="saveRevisionRetention">
+          <label>retention in days<input v-model.number="revisionRetentionDays" type="number" min="0" max="3650" step="1" inputmode="numeric"></label>
+          <button type="submit">save retention</button>
+        </form>
+        <p class="settings-note"><strong>0</strong> disables age-based deletion. Flowerpress still keeps at most the newest {{ revisionMaxPerResource }} revisions for each resource.</p>
+      </section>
+
       <section class="settings-panel settings-panel--wide danger-zone">
-        <header><span>04</span><div><h2>account data</h2><p>permanent deletion controls.</p></div></header>
+        <header><span>05</span><div><h2>account data</h2><p>permanent deletion controls.</p></div></header>
         <label>current password<input v-model="forms.dangerPassword" type="password" autocomplete="current-password"></label>
         <div class="danger-actions">
           <div><strong>projects</strong><p>delete every project and uploaded project image.</p><button class="danger-button" type="button" @click="deleteProjects">delete all projects</button></div>

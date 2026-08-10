@@ -126,3 +126,10 @@ The default public favicon remains available even when the owner does not upload
 - Restoring a version-6 archive replaces the destination House configuration with the exported configuration.
 - Version-5 and older archives remain compatible and leave any destination House configuration unchanged because those archive formats did not contain House settings.
 - Added store-level export/restore round-trip coverage and ZIP-manifest version coverage.
+
+## Fixed House scale, wider audio cards, and layout portability
+
+- The public House topology is now fixed at 50% scale and no longer exposes zoom controls or graph panning; node information cards remain draggable.
+- Media Library audio entries use a wider card grid so the complete waveform/time/volume player remains inside each card.
+- Site archive manifests now use content-export version 7 and carry the selected public Projects index layout explicitly as `project_index_layout`, in addition to the normalized site-settings snapshot.
+- Restoring version-7 archives restores the exported Projects index layout; earlier archives continue to normalize the layout stored in their site settings.

@@ -7,11 +7,12 @@ services:
     env_file:
       - .env
     environment:
-      ADDR: ":8080"
+      HTTP_ADDR: ":8080"
       DATA_DIR: "/app/data"
       APP_ENV: "production"
       COOKIE_SECURE: "true"
       LOG_FORMAT: "json"
+      TRUST_PROXY: "true"
       SITE_ADDRESS: "${SITE_ADDRESS}"
     expose:
       - "8080"
@@ -33,7 +34,7 @@ services:
     cpus: ${APP_CPUS:-2.0}
     pids_limit: ${APP_PIDS_LIMIT:-256}
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/api/healthz"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/healthz"]
       interval: 30s
       timeout: 5s
       retries: 5

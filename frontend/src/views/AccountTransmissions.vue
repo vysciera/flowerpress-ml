@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api } from '../lib/api.js'
+import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { normalizeLaboratory } from '../lib/transmission.js'
 import { askConfirm } from '../state/confirm.js'
 import { routeClick } from '../state/router.js'
@@ -64,6 +65,17 @@ async function load() {
     const result = await api('/api/account/listening')
     workspace.value = { ...result, state: normalizeState(result?.state) }
     form.username = workspace.value.state.settings.username || ''
+    if (workspace.value.api_configured && form.username.trim()) {
+      try {
+        const recentResult = await api('/api/account/listening/refresh', { method: 'POST' })
+        recent.value = Array.isArray(recentResult.tracks) ? recentResult.tracks : []
+        selectedKey.value = recent.value[0]?.key || ''
+        if (recentResult.checked_at) workspace.value.state.settings.last_checked_at = recentResult.checked_at
+      } catch {
+        recent.value = []
+        selectedKey.value = ''
+      }
+    }
   } catch (caught) {
     error.value = caught.message
   } finally {
@@ -289,7 +301,7 @@ onMounted(load)
               <a :href="track.lastfm_url" target="_blank" rel="noopener noreferrer" @click.stop>𖧷</a>
             </label>
           </div>
-          <p v-else class="dashboard-empty">Recent scrobbles have not been retrieved in this session.</p>
+          <div v-else class="transmission-empty-image"><img :src="DEFAULT_IMAGE_URL" alt=""><p>Recent scrobbles are not available.</p></div>
           <div v-if="recent.length" class="editor-actions"><button type="button" :disabled="Boolean(working) || !selectedKey" @click="publishSelected">publish selected scrobble</button></div>
         </div>
       </section>

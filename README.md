@@ -2,11 +2,39 @@
 
 `flowerpress - neworigami` is a self-hosted, single-owner archive for photographic projects, writing, exhibitions, media, and a deterministic flower garden.
 
-The production deployment is intentionally small: one Go application, one Caddy reverse proxy, one SQLite database, and one persistent data volume.
+The production image is deliberately runtime-manager friendly: one non-root Go process serves the embedded Vue application and API on port 8080, while SQLite, uploads, and local snapshots live under the persistent `/app/data` mount. Microgarden can own hostname routing, TLS, lifecycle, and resource limits without Flowerpress needing to know that Microgarden exists.
 
-## Production quick start
+## Production with Microgarden
 
-Requirements: a Linux host with Docker Engine, Docker Compose, a domain pointed at the host, and ports 80/443 available.
+Publish or select a versioned Flowerpress image, then configure the Microgarden application with:
+
+```text
+internal port     8080
+persistent path   /app/data
+health check      GET /healthz
+readiness check   GET /readyz
+```
+
+The minimum production environment is:
+
+```dotenv
+APP_ENV=production
+HTTP_ADDR=:8080
+DATA_DIR=/app/data
+BASE_URL=https://www.example.com
+COOKIE_SECURE=true
+TRUST_PROXY=true
+SESSION_SECRET=<at least 32 random characters>
+SETUP_TOKEN=<at least 24 random characters until first registration>
+```
+
+`BASE_URL` is the canonical public origin. Flowerpress does not need Microgarden credentials, its deployment ID, Caddy configuration, Docker socket access, or a shared database. Microgarden should mount `/app/data` from durable storage and route the public hostname to port 8080.
+
+See [MICROGARDEN.md](docs/MICROGARDEN.md) for the runtime contract and [DEPLOYMENT.md](docs/DEPLOYMENT.md) for upgrades, backups, and the optional standalone deployment.
+
+## Standalone production
+
+The existing Caddy + Docker Compose deployment remains available for installations that do not use Microgarden:
 
 ```bash
 cp .env.example .env
@@ -17,11 +45,7 @@ chmod 600 .env
 ./deploy.sh
 ```
 
-Open `https://<SITE_ADDRESS>/register` and create the first owner with the setup token. Registration closes atomically after that account is created. `SETUP_TOKEN` may then be removed from `.env`.
-
-Caddy obtains and renews HTTPS certificates. The Go binary serves the embedded Vue build and all API/upload routes; no separate frontend container is used.
-
-See [DEPLOYMENT.md](DEPLOYMENT.md) for backup, restore, upgrade, storage, and recovery procedures.
+In standalone mode Caddy obtains and renews HTTPS certificates. `SITE_ADDRESS` is only required by this bundled proxy path; Flowerpress itself requires only `BASE_URL` in production.
 
 ## Local development
 
@@ -33,7 +57,7 @@ npm --prefix frontend install --no-audit --no-fund
 make dev
 ```
 
-Open `http://localhost:5173/register`. Vite proxies `/api` and `/uploads` to `http://localhost:8080`.
+`make dev` enables an idempotent development-only seed account so a fresh local database does not require first-run registration. Sign in at `http://localhost:5173/login` with `dev` / `flowerpress123`. If that user already exists, startup leaves it unchanged. The seed is rejected unless `APP_ENV=development`. Vite proxies `/api` and `/uploads` to `http://localhost:8080`.
 
 ### Local ImageMagick setup
 
@@ -135,9 +159,11 @@ Numeric project references resolve through `/project-id/:id`, so changing a publ
 Machine endpoints:
 
 ```text
-GET /api/healthz   process health
-GET /api/readyz    SQLite integrity, migrations, and writable storage
+GET /healthz   process health plus application version/commit
+GET /readyz    SQLite/storage readiness; returns 503 while restoring or shutting down
 ```
+
+The legacy `/api/healthz` and `/api/readyz` aliases remain available for compatibility.
 
 Backup commands:
 

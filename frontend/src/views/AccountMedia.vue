@@ -4,6 +4,7 @@ import FlashMessage from '../components/FlashMessage.vue'
 import AudioPlayer from '../components/AudioPlayer.vue'
 import AssetViewer from '../components/AssetViewer.vue'
 import { api, apiUpload } from '../lib/api.js'
+import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { askConfirm } from '../state/confirm.js'
 import { routeClick } from '../state/router.js'
 
@@ -139,7 +140,7 @@ onMounted(load)
     <FlashMessage :message="error" kind="error" /><FlashMessage :message="message" />
 
     <nav class="media-tabs" aria-label="Media types">
-      <button type="button" :class="{ active: activeTab === 'images' }" @click="activeTab = 'images'">images [{{ media.length }}]</button>
+      <button type="button" :class="{ active: activeTab === 'images' }" @click="activeTab = 'images'">images [{{ media.length + 1 }}]</button>
       <button type="button" :class="{ active: activeTab === 'audio' }" @click="activeTab = 'audio'">audio [{{ audioAssets.length }}]</button>
       <button type="button" :class="{ active: activeTab === 'documents' }" @click="activeTab = 'documents'">documents & archives [{{ documentAssets.length }}]</button>
     </nav>
@@ -147,6 +148,10 @@ onMounted(load)
     <template v-if="!loading && activeTab === 'images'">
       <label class="media-upload-panel">upload images<input type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp" :disabled="uploading" @change="upload"><progress v-if="uploading" max="100" :value="progress"></progress></label>
       <section class="media-library-grid">
+        <article class="media-library-system-asset">
+          <div class="thumbnail-button media-library-image media-library-image--static"><img :src="DEFAULT_IMAGE_URL" alt="Flowerpress default image"></div>
+          <div class="media-library-copy"><strong>flowerpress default image</strong><small>bundled application asset · view-only</small><small>used whenever a project or article has no thumbnail, and as the default About image</small><div class="editor-actions"><span class="media-system-badge">view-only</span></div></div>
+        </article>
         <article v-for="asset in media" :key="asset.id">
           <button type="button" class="thumbnail-button media-library-image" @click="asset.editing = !asset.editing"><img :src="asset.poster_url || asset.url" :srcset="asset.animated ? null : (asset.srcset || null)" sizes="240px" :alt="asset.alt_text || asset.title || asset.original_name"></button>
           <div class="media-library-copy">
@@ -170,26 +175,27 @@ onMounted(load)
       </section>
     </template>
 
-    <section v-else-if="!loading && activeTab === 'audio'" class="asset-library-list">
-      <header><p>Audio is attached and edited through its project. Playback derivatives are listed here for inspection.</p></header>
-      <article v-for="asset in audioAssets" :key="`${asset.project_id}-${asset.id}`">
-        <div class="asset-library-type"><u>{{ asset.format.toUpperCase() }}</u><small>{{ duration(asset.duration_seconds) }}</small></div>
-        <div><strong>{{ asset.title || asset.original_name || 'untitled' }}</strong><small>{{ asset.project_title }} · {{ bytes(asset.size_bytes) }} · {{ asset.processing_state }}</small><p v-if="asset.description">{{ asset.description }}</p></div>
-        <AudioPlayer :src="asset.playback_url || ''" :title="asset.title || asset.original_name || 'audio'" :duration="asset.duration_seconds" :waveform="asset.waveform_url || ''" />
-        <nav><a :href="asset.project_link_url" @click="routeClick($event, asset.project_link_url)">view project</a><a :href="asset.project_edit_url" @click="routeClick($event, asset.project_edit_url)">edit attachment</a></nav>
-      </article>
-      <p v-if="!audioAssets.length">No project audio has been uploaded.</p>
-    </section>
+    <template v-else-if="!loading && activeTab === 'audio'">
+      <p class="media-library-tab-note">Audio is attached and edited through its project. Playback derivatives are presented here as library cards.</p>
+      <section class="media-library-grid media-library-asset-grid media-library-asset-grid--audio">
+        <article v-for="asset in audioAssets" :key="`${asset.project_id}-${asset.id}`" class="media-library-asset-card">
+          <div class="media-library-file-preview media-library-file-preview--audio"><span>audio</span><strong>{{ asset.format.toUpperCase() }}</strong><small>{{ duration(asset.duration_seconds) }}</small></div>
+          <div class="media-library-copy"><strong>{{ asset.title || asset.original_name || 'untitled' }}</strong><small>{{ asset.project_title }}</small><small>{{ bytes(asset.size_bytes) }} · {{ asset.processing_state }}</small><p v-if="asset.description">{{ asset.description }}</p><AudioPlayer :src="asset.playback_url || ''" :title="asset.title || asset.original_name || 'audio'" :duration="asset.duration_seconds" :waveform="asset.waveform_url || ''" /><div class="editor-actions"><a class="html-button" :href="asset.project_link_url" @click="routeClick($event, asset.project_link_url)">view project</a><a class="html-button" :href="asset.project_edit_url" @click="routeClick($event, asset.project_edit_url)">edit attachment</a></div></div>
+        </article>
+        <p v-if="!audioAssets.length">No project audio has been uploaded.</p>
+      </section>
+    </template>
 
-    <section v-else-if="!loading" class="asset-library-list document-library-list">
-      <header><p>PDF, ODT, TXT, and ZIP files are attached and edited through their project.</p></header>
-      <article v-for="asset in documentAssets" :key="`${asset.project_id}-${asset.id}`">
-        <div class="asset-library-type"><u>{{ asset.format.toUpperCase() }}</u><small>{{ bytes(asset.size_bytes) }}</small></div>
-        <div><strong>{{ asset.title || asset.original_name || 'untitled' }}</strong><small>{{ asset.project_title }} · {{ asset.processing_state }}</small><p v-if="asset.description">{{ asset.description }}</p></div>
-        <nav><button v-if="asset.format === 'pdf' || asset.format === 'txt'" type="button" class="link-button" @click="viewer = asset">open</button><a v-if="asset.download_url" :href="asset.download_url">download</a><a :href="asset.project_edit_url" @click="routeClick($event, asset.project_edit_url)">edit attachment</a></nav>
-      </article>
-      <p v-if="!documentAssets.length">No project documents or archives have been uploaded.</p>
-    </section>
+    <template v-else-if="!loading">
+      <p class="media-library-tab-note">PDF, ODT, TXT, ZIP, and other attached files are presented as library cards.</p>
+      <section class="media-library-grid media-library-asset-grid">
+        <article v-for="asset in documentAssets" :key="`${asset.project_id}-${asset.id}`" class="media-library-asset-card">
+          <div class="media-library-file-preview"><span>file</span><strong>{{ asset.format.toUpperCase() }}</strong><small>{{ bytes(asset.size_bytes) }}</small></div>
+          <div class="media-library-copy"><strong>{{ asset.title || asset.original_name || 'untitled' }}</strong><small>{{ asset.project_title }}</small><small>{{ asset.processing_state }}</small><p v-if="asset.description">{{ asset.description }}</p><div class="editor-actions"><button v-if="asset.format === 'pdf' || asset.format === 'txt'" type="button" @click="viewer = asset">open</button><a v-if="asset.download_url" class="html-button" :href="asset.download_url">download</a><a class="html-button" :href="asset.project_edit_url" @click="routeClick($event, asset.project_edit_url)">edit attachment</a></div></div>
+        </article>
+        <p v-if="!documentAssets.length">No project documents or archives have been uploaded.</p>
+      </section>
+    </template>
     <AssetViewer :asset="viewer" @close="viewer = null" />
   </section>
 </template>

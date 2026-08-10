@@ -9,6 +9,15 @@ import (
 	"neworigami/internal/store"
 )
 
+const defaultAboutImageURL = "/flowerpress-default.jpg"
+
+func defaultAboutImage() *store.PublicProjectImage {
+	return &store.PublicProjectImage{
+		ID: "about-default", URL: defaultAboutImageURL, Title: "untitled", AltText: "Flowerpress default image", FocalX: 50, FocalY: 50,
+		DeepLink: "/about/#image-about",
+	}
+}
+
 func (s *Server) aboutImage(path string, metadata store.AboutImageMetadata) *store.PublicProjectImage {
 	path = strings.TrimPrefix(strings.TrimSpace(path), "/")
 	url := publicUploadURL(path)
@@ -58,12 +67,13 @@ func (s *Server) publicAbout(a store.AboutPage) store.PublicAboutPage {
 	path := a.ImagePath
 	metadata := a.ImageMetadata
 	if strings.TrimSpace(path) == "" {
-		path = s.ownerAvatarPath()
-		metadata = store.AboutImageMetadata{Title: "untitled", AltText: "User photo"}
-	}
-	public.Image = s.aboutImage(path, metadata)
-	if public.Image != nil {
-		public.ImageURL = public.Image.URL
+		public.Image = defaultAboutImage()
+		public.ImageURL = defaultAboutImageURL
+	} else {
+		public.Image = s.aboutImage(path, metadata)
+		if public.Image != nil {
+			public.ImageURL = public.Image.URL
+		}
 	}
 	return public
 }
@@ -76,19 +86,19 @@ func (s *Server) getAboutAdmin(w http.ResponseWriter, _ *http.Request, _ store.U
 	a := s.store.About()
 	draftPath := a.DraftImagePath
 	draftMetadata := a.DraftImageMetadata
-	usingUserPhoto := false
 	if strings.TrimSpace(draftPath) == "" {
 		draftPath = a.ImagePath
 		draftMetadata = a.ImageMetadata
 	}
+	draftURL := publicUploadURL(draftPath)
+	draftImage := s.aboutImage(draftPath, draftMetadata)
 	if strings.TrimSpace(draftPath) == "" {
-		draftPath = s.ownerAvatarPath()
-		draftMetadata = store.AboutImageMetadata{Title: "untitled", AltText: "User photo"}
-		usingUserPhoto = draftPath != ""
+		draftURL = defaultAboutImageURL
+		draftImage = defaultAboutImage()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"about": a, "public": s.publicAbout(a), "draft_image_url": publicUploadURL(draftPath),
-		"draft_image": s.aboutImage(draftPath, draftMetadata), "using_user_photo": usingUserPhoto,
+		"about": a, "public": s.publicAbout(a), "draft_image_url": draftURL,
+		"draft_image": draftImage, "using_user_photo": false, "using_default_image": strings.TrimSpace(draftPath) == "",
 		"user_photo_url": publicUploadURL(s.ownerAvatarPath()),
 	})
 }
@@ -173,10 +183,9 @@ func (s *Server) updateAbout(w http.ResponseWriter, r *http.Request, _ store.Use
 		return
 	}
 	publicSaved := s.publicAbout(saved)
-	usingUserPhoto := saved.DraftImagePath == "" && saved.ImagePath == "" && s.ownerAvatarPath() != ""
 	writeJSON(w, http.StatusOK, map[string]any{
 		"message": "about page saved", "about": saved, "public": publicSaved,
-		"draft_image_url": publicSaved.ImageURL, "draft_image": publicSaved.Image, "using_user_photo": usingUserPhoto,
+		"draft_image_url": publicSaved.ImageURL, "draft_image": publicSaved.Image, "using_user_photo": false, "using_default_image": saved.DraftImagePath == "" && saved.ImagePath == "",
 		"user_photo_url": publicUploadURL(s.ownerAvatarPath()),
 	})
 }

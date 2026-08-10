@@ -17,16 +17,18 @@ type ExhibitionItem struct {
 }
 
 type Exhibition struct {
-	ID        int64            `json:"id"`
-	Title     string           `json:"title"`
-	Slug      string           `json:"slug"`
-	Text      string           `json:"text,omitempty"`
-	Status    string           `json:"status,omitempty"`
-	Items     []ExhibitionItem `json:"items,omitempty"`
-	StartsAt  time.Time        `json:"starts_at,omitempty"`
-	EndsAt    time.Time        `json:"ends_at,omitempty"`
-	CreatedAt time.Time        `json:"created_at"`
-	UpdatedAt time.Time        `json:"updated_at"`
+	ID                int64            `json:"id"`
+	Title             string           `json:"title"`
+	Slug              string           `json:"slug"`
+	SlugHistory       []string         `json:"slug_history,omitempty"`
+	Text              string           `json:"text,omitempty"`
+	Status            string           `json:"status,omitempty"`
+	CuratedProjectIDs []int64          `json:"curated_project_ids,omitempty"`
+	Items             []ExhibitionItem `json:"items,omitempty"`
+	StartsAt          time.Time        `json:"starts_at,omitempty"`
+	EndsAt            time.Time        `json:"ends_at,omitempty"`
+	CreatedAt         time.Time        `json:"created_at"`
+	UpdatedAt         time.Time        `json:"updated_at"`
 }
 
 type PublicExhibitionItem struct {
@@ -36,18 +38,20 @@ type PublicExhibitionItem struct {
 }
 
 type PublicExhibition struct {
-	ID        int64                  `json:"id"`
-	Title     string                 `json:"title"`
-	Slug      string                 `json:"slug"`
-	Text      string                 `json:"text,omitempty"`
-	Status    string                 `json:"status"`
-	Items     []PublicExhibitionItem `json:"items,omitempty"`
-	StartsAt  time.Time              `json:"starts_at,omitempty"`
-	EndsAt    time.Time              `json:"ends_at,omitempty"`
-	LinkURL   string                 `json:"link_url"`
-	EditURL   string                 `json:"edit_url"`
-	CreatedAt time.Time              `json:"created_at"`
-	UpdatedAt time.Time              `json:"updated_at"`
+	ID                int64                  `json:"id"`
+	Title             string                 `json:"title"`
+	Slug              string                 `json:"slug"`
+	URLHistory        []string               `json:"url_history,omitempty"`
+	Text              string                 `json:"text,omitempty"`
+	Status            string                 `json:"status"`
+	CuratedProjectIDs []int64                `json:"curated_project_ids,omitempty"`
+	Items             []PublicExhibitionItem `json:"items,omitempty"`
+	StartsAt          time.Time              `json:"starts_at,omitempty"`
+	EndsAt            time.Time              `json:"ends_at,omitempty"`
+	LinkURL           string                 `json:"link_url"`
+	EditURL           string                 `json:"edit_url"`
+	CreatedAt         time.Time              `json:"created_at"`
+	UpdatedAt         time.Time              `json:"updated_at"`
 }
 
 type ReviewLink struct {
@@ -69,6 +73,27 @@ type PublicReviewLink struct {
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 	LastUsed  *time.Time `json:"last_used,omitempty"`
+}
+
+type ExhibitionReviewLink struct {
+	ID           int64     `json:"id"`
+	ExhibitionID int64     `json:"exhibition_id"`
+	Label        string    `json:"label,omitempty"`
+	TokenHash    string    `json:"token_hash"`
+	ExpiresAt    time.Time `json:"expires_at,omitempty"`
+	RevokedAt    time.Time `json:"revoked_at,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	LastUsed     time.Time `json:"last_used,omitempty"`
+}
+
+type PublicExhibitionReviewLink struct {
+	ID           int64      `json:"id"`
+	ExhibitionID int64      `json:"exhibition_id"`
+	Label        string     `json:"label,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastUsed     *time.Time `json:"last_used,omitempty"`
 }
 
 type AuditEntry struct {
@@ -287,6 +312,19 @@ func normalizeExhibition(exhibition *Exhibition) {
 	exhibition.Slug = strings.TrimSpace(exhibition.Slug)
 	exhibition.Text = strings.TrimSpace(exhibition.Text)
 	exhibition.Status = strings.TrimSpace(exhibition.Status)
+	curated := make([]int64, 0, len(exhibition.CuratedProjectIDs))
+	seenCurated := map[int64]struct{}{}
+	for _, id := range exhibition.CuratedProjectIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, exists := seenCurated[id]; exists {
+			continue
+		}
+		seenCurated[id] = struct{}{}
+		curated = append(curated, id)
+	}
+	exhibition.CuratedProjectIDs = curated
 	if exhibition.Status == "" {
 		exhibition.Status = ProjectStatusDraft
 	}
@@ -331,8 +369,8 @@ func (s *Store) exhibitionPublicLocked(exhibition Exhibition) PublicExhibition {
 		items = append(items, PublicExhibitionItem{Project: publicProject, Image: selected, Caption: item.Caption})
 	}
 	return PublicExhibition{
-		ID: exhibition.ID, Title: exhibition.Title, Slug: exhibition.Slug, Text: exhibition.Text, Status: exhibition.Status,
-		Items: items, StartsAt: exhibition.StartsAt, EndsAt: exhibition.EndsAt, LinkURL: "/exhibitions/" + exhibition.Slug,
+		ID: exhibition.ID, Title: exhibition.Title, Slug: exhibition.Slug, URLHistory: append([]string(nil), exhibition.SlugHistory...), Text: exhibition.Text, Status: exhibition.Status,
+		CuratedProjectIDs: append([]int64(nil), exhibition.CuratedProjectIDs...), Items: items, StartsAt: exhibition.StartsAt, EndsAt: exhibition.EndsAt, LinkURL: "/exhibitions/" + exhibition.Slug,
 		EditURL: "/account/exhibitions?edit=" + exhibition.Slug, CreatedAt: exhibition.CreatedAt, UpdatedAt: exhibition.UpdatedAt,
 	}
 }
@@ -361,21 +399,41 @@ func (s *Store) Exhibitions(includePrivate bool) []PublicExhibition {
 }
 
 func (s *Store) ExhibitionBySlug(slug string, includePrivate bool) (PublicExhibition, error) {
+	exhibition, _, err := s.ExhibitionBySlugWithRedirect(slug, includePrivate)
+	return exhibition, err
+}
+
+func (s *Store) ExhibitionBySlugWithRedirect(slug string, includePrivate bool) (PublicExhibition, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, exhibition := range s.database.Exhibitions {
+		redirected := false
 		if exhibition.Slug != slug {
-			continue
+			matched := false
+			for _, previous := range exhibition.SlugHistory {
+				if previous == slug {
+					matched = true
+					redirected = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 		}
 		if !includePrivate && exhibition.Status != ProjectStatusPublished {
-			return PublicExhibition{}, ErrNotFound
+			return PublicExhibition{}, false, ErrNotFound
 		}
-		return s.exhibitionPublicLocked(exhibition), nil
+		return s.exhibitionPublicLocked(exhibition), redirected, nil
 	}
-	return PublicExhibition{}, ErrNotFound
+	return PublicExhibition{}, false, ErrNotFound
 }
 
 func (s *Store) SaveExhibition(exhibition Exhibition) (Exhibition, error) {
+	return s.SaveExhibitionWithRedirect(exhibition, true)
+}
+
+func (s *Store) SaveExhibitionWithRedirect(exhibition Exhibition, preserveRedirect bool) (Exhibition, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	normalizeExhibition(&exhibition)
@@ -389,16 +447,47 @@ func (s *Store) SaveExhibition(exhibition Exhibition) (Exhibition, error) {
 		return Exhibition{}, err
 	}
 	for _, current := range s.database.Exhibitions {
-		if current.ID != exhibition.ID && current.Slug == exhibition.Slug {
+		if current.ID == exhibition.ID {
+			continue
+		}
+		if current.Slug == exhibition.Slug {
 			return Exhibition{}, ErrSlugTaken
+		}
+		for _, previous := range current.SlugHistory {
+			if previous == exhibition.Slug {
+				return Exhibition{}, ErrSlugTaken
+			}
 		}
 	}
 	now := time.Now().UTC()
 	if exhibition.ID > 0 {
 		for index := range s.database.Exhibitions {
 			if s.database.Exhibitions[index].ID == exhibition.ID {
-				exhibition.CreatedAt = s.database.Exhibitions[index].CreatedAt
+				current := s.database.Exhibitions[index]
+				exhibition.CreatedAt = current.CreatedAt
 				exhibition.UpdatedAt = now
+				history := append([]string(nil), current.SlugHistory...)
+				if exhibition.Slug != current.Slug {
+					if preserveRedirect && current.Slug != "" {
+						history = append(history, current.Slug)
+					} else if !preserveRedirect {
+						filtered := history[:0]
+						for _, route := range history {
+							if route != current.Slug {
+								filtered = append(filtered, route)
+							}
+						}
+						history = filtered
+					}
+				}
+				exhibition.SlugHistory = uniqueStrings(history)
+				filteredHistory := exhibition.SlugHistory[:0]
+				for _, route := range exhibition.SlugHistory {
+					if route != exhibition.Slug {
+						filteredHistory = append(filteredHistory, route)
+					}
+				}
+				exhibition.SlugHistory = filteredHistory
 				s.database.Exhibitions[index] = exhibition
 				if err := s.saveLocked(); err != nil {
 					return Exhibition{}, err
@@ -425,6 +514,13 @@ func (s *Store) DeleteExhibition(id int64) error {
 	for index := range s.database.Exhibitions {
 		if s.database.Exhibitions[index].ID == id {
 			s.database.Exhibitions = append(s.database.Exhibitions[:index], s.database.Exhibitions[index+1:]...)
+			links := s.database.ExhibitionReviewLinks[:0]
+			for _, link := range s.database.ExhibitionReviewLinks {
+				if link.ExhibitionID != id {
+					links = append(links, link)
+				}
+			}
+			s.database.ExhibitionReviewLinks = links
 			return s.saveLocked()
 		}
 	}
@@ -506,6 +602,88 @@ func (s *Store) RevokeReviewLink(projectID, linkID int64) error {
 	for index := range s.database.ReviewLinks {
 		link := &s.database.ReviewLinks[index]
 		if link.ID == linkID && link.ProjectID == projectID {
+			link.RevokedAt = time.Now().UTC()
+			return s.saveLocked()
+		}
+	}
+	return ErrNotFound
+}
+
+func (s *Store) CreateExhibitionReviewLink(exhibitionID int64, label, tokenHash string, expiresAt time.Time) (ExhibitionReviewLink, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := false
+	for _, exhibition := range s.database.Exhibitions {
+		if exhibition.ID == exhibitionID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return ExhibitionReviewLink{}, ErrNotFound
+	}
+	link := ExhibitionReviewLink{ID: s.database.NextReviewLinkID, ExhibitionID: exhibitionID, Label: strings.TrimSpace(label), TokenHash: strings.TrimSpace(tokenHash), ExpiresAt: expiresAt, CreatedAt: time.Now().UTC()}
+	if link.TokenHash == "" {
+		return ExhibitionReviewLink{}, errors.New("review token is required")
+	}
+	s.database.NextReviewLinkID++
+	s.database.ExhibitionReviewLinks = append(s.database.ExhibitionReviewLinks, link)
+	if err := s.saveLocked(); err != nil {
+		return ExhibitionReviewLink{}, err
+	}
+	return link, nil
+}
+
+func (s *Store) ExhibitionReviewLinks(exhibitionID int64) []PublicExhibitionReviewLink {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]PublicExhibitionReviewLink, 0)
+	for _, link := range s.database.ExhibitionReviewLinks {
+		if link.ExhibitionID != exhibitionID {
+			continue
+		}
+		public := PublicExhibitionReviewLink{ID: link.ID, ExhibitionID: link.ExhibitionID, Label: link.Label, CreatedAt: link.CreatedAt}
+		if !link.ExpiresAt.IsZero() {
+			value := link.ExpiresAt
+			public.ExpiresAt = &value
+		}
+		if !link.RevokedAt.IsZero() {
+			value := link.RevokedAt
+			public.RevokedAt = &value
+		}
+		if !link.LastUsed.IsZero() {
+			value := link.LastUsed
+			public.LastUsed = &value
+		}
+		out = append(out, public)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+func (s *Store) ValidateExhibitionReviewToken(exhibitionID int64, token string) bool {
+	hash := HashReviewToken(token)
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index := range s.database.ExhibitionReviewLinks {
+		link := &s.database.ExhibitionReviewLinks[index]
+		if link.ExhibitionID != exhibitionID || link.TokenHash != hash || !link.RevokedAt.IsZero() || (!link.ExpiresAt.IsZero() && link.ExpiresAt.Before(now)) {
+			continue
+		}
+		link.LastUsed = now
+		_ = s.saveLocked()
+		return true
+	}
+	return false
+}
+
+func (s *Store) RevokeExhibitionReviewLink(exhibitionID, linkID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index := range s.database.ExhibitionReviewLinks {
+		link := &s.database.ExhibitionReviewLinks[index]
+		if link.ID == linkID && link.ExhibitionID == exhibitionID {
 			link.RevokedAt = time.Now().UTC()
 			return s.saveLocked()
 		}

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestContentExportVersionSixRoundTripsHouseSettings(t *testing.T) {
+func TestContentExportVersionSevenRoundTripsHouseSettingsAndProjectLayout(t *testing.T) {
 	source, err := Open(filepath.Join(t.TempDir(), "source.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -55,16 +55,22 @@ func TestContentExportVersionSixRoundTripsHouseSettings(t *testing.T) {
 	if err := source.SaveHouseOrbitSettings(globals, orbits); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := source.SaveProjectIndexLayout("field"); err != nil {
+		t.Fatal(err)
+	}
 
 	exported := source.ContentExport()
-	if exported.Version != 6 {
-		t.Fatalf("export version = %d, want 6", exported.Version)
+	if exported.Version != 7 {
+		t.Fatalf("export version = %d, want 7", exported.Version)
 	}
 	if len(exported.HouseNodeSettings) != 1 || len(exported.HouseEdgeSettings) != 1 || len(exported.HouseOrbitSettings) != 3 {
 		t.Fatalf("house export sizes = nodes %d edges %d orbits %d", len(exported.HouseNodeSettings), len(exported.HouseEdgeSettings), len(exported.HouseOrbitSettings))
 	}
 	if exported.HouseOrbitGlobals.MotionScale != .35 || exported.HouseOrbitGlobals.ArtifactDistance != 512 {
 		t.Fatalf("exported globals = %#v", exported.HouseOrbitGlobals)
+	}
+	if exported.ProjectIndexLayout != "field" || exported.SiteSettings.ProjectIndexLayout != "field" {
+		t.Fatalf("exported project layout = top-level %q settings %q", exported.ProjectIndexLayout, exported.SiteSettings.ProjectIndexLayout)
 	}
 
 	target, err := Open(filepath.Join(t.TempDir(), "target.sqlite"))
@@ -95,6 +101,9 @@ func TestContentExportVersionSixRoundTripsHouseSettings(t *testing.T) {
 	}
 	if restoredOrbits[2].BarycenterX != 21 || restoredOrbits[2].BarycenterY != -9 {
 		t.Fatalf("restored satellite barycenter = %#v", restoredOrbits[2])
+	}
+	if got := target.Settings().ProjectIndexLayout; got != "field" {
+		t.Fatalf("restored project layout = %q, want field", got)
 	}
 }
 

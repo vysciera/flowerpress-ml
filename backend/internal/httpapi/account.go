@@ -16,26 +16,61 @@ func (s *Server) getAccount(w http.ResponseWriter, _ *http.Request, user store.U
 	projects := s.store.Projects(true)
 	exhibitionRecords := s.store.Exhibitions(true)
 	exhibitions := len(exhibitionRecords)
-	articles, collections, drafts, published, scheduled, unlisted, archived := 0, 0, 0, 0, 0, 0, 0
+	articles, documents, collections, artifacts, applications, drafts, published, scheduled, unlisted, archived := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+	projectDrafts, projectPublished, projectScheduled, projectUnlisted, projectArchived := 0, 0, 0, 0, 0
+	articleDrafts, articlePublished, articleScheduled, articleUnlisted, articleArchived := 0, 0, 0, 0, 0
+	exhibitionDrafts, exhibitionArchived := 0, 0
 	uploadedAudio, uploadedDocuments, uploadedZIPs := 0, 0, 0
 	recent := []store.PublicProject{}
 	for _, p := range projects {
-		if p.Type == store.ProjectTypeArticle {
+		isArticle := p.Type == store.ProjectTypeArticle
+		if isArticle {
 			articles++
+		} else if p.Type == store.ProjectTypeArtifact {
+			artifacts++
+		} else if p.Type == store.ProjectTypeDocument {
+			documents++
+		} else if p.Type == store.ProjectTypeApplication {
+			applications++
 		} else {
 			collections++
 		}
 		switch p.Status {
 		case store.ProjectStatusDraft:
 			drafts++
+			if isArticle {
+				articleDrafts++
+			} else {
+				projectDrafts++
+			}
 		case store.ProjectStatusPublished:
 			published++
+			if isArticle {
+				articlePublished++
+			} else {
+				projectPublished++
+			}
 		case store.ProjectStatusScheduled:
 			scheduled++
+			if isArticle {
+				articleScheduled++
+			} else {
+				projectScheduled++
+			}
 		case store.ProjectStatusUnlisted:
 			unlisted++
+			if isArticle {
+				articleUnlisted++
+			} else {
+				projectUnlisted++
+			}
 		case store.ProjectStatusArchived:
 			archived++
+			if isArticle {
+				articleArchived++
+			} else {
+				projectArchived++
+			}
 		}
 		for _, asset := range p.Assets {
 			switch asset.Kind {
@@ -55,11 +90,22 @@ func (s *Server) getAccount(w http.ResponseWriter, _ *http.Request, user store.U
 			recent = append(recent, p.Public())
 		}
 	}
+	for _, exhibition := range exhibitionRecords {
+		switch exhibition.Status {
+		case store.ProjectStatusDraft:
+			exhibitionDrafts++
+		case store.ProjectStatusArchived:
+			exhibitionArchived++
+		}
+	}
 	listening := s.store.ListeningState()
 	houses := s.siteHouseCount(projects, exhibitionRecords, listening)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user.Public(), "stats": map[string]int{
-		"projects": len(projects), "articles": articles, "collections": collections,
+		"projects": len(projects), "project_total": documents + collections + artifacts + applications, "articles": articles, "documents": documents, "collections": collections, "artifacts": artifacts, "applications": applications,
 		"drafts": drafts, "published": published, "scheduled": scheduled, "unlisted": unlisted, "archived": archived, "exhibitions": exhibitions,
+		"project_drafts": projectDrafts, "project_published": projectPublished, "project_scheduled": projectScheduled, "project_unlisted": projectUnlisted, "project_archived": projectArchived,
+		"article_drafts": articleDrafts, "article_published": articlePublished, "article_scheduled": articleScheduled, "article_unlisted": articleUnlisted, "article_archived": articleArchived,
+		"exhibition_drafts": exhibitionDrafts, "exhibition_published": exhibitions - exhibitionDrafts - exhibitionArchived, "exhibition_scheduled": 0, "exhibition_unlisted": 0, "exhibition_archived": exhibitionArchived,
 		"uploaded_audio": uploadedAudio, "uploaded_documents": uploadedDocuments, "uploaded_zips": uploadedZIPs,
 		"media_assets": len(s.store.MediaAssets()), "listening_publications": len(listening.History), "houses": houses,
 	}, "diagnostics": s.store.Diagnostics(), "recent_projects": recent, "listening": listening.Summary(strings.TrimSpace(s.config.LastFMAPIKey) != "")})
@@ -216,6 +262,34 @@ func (s *Server) regenerateRecoveryKey(w http.ResponseWriter, r *http.Request, u
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"recovery_key": key})
 }
+func (s *Server) getRevisionRetention(w http.ResponseWriter, _ *http.Request, _ store.User) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"days":             s.store.RevisionRetentionDays(),
+		"max_per_resource": 50,
+	})
+}
+
+func (s *Server) updateRevisionRetention(w http.ResponseWriter, r *http.Request, user store.User) {
+	var input struct {
+		Days int `json:"days"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	days, err := s.store.SaveRevisionRetentionDays(input.Days)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	s.audit(user, "update", "revision-retention", "account", map[string]any{"days": days})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message":          "revision retention updated",
+		"days":             days,
+		"max_per_resource": 50,
+	})
+}
+
 func (s *Server) deleteAllProjects(w http.ResponseWriter, r *http.Request, user store.User) {
 	if !s.verifyCurrentPassword(w, r, user) {
 		return

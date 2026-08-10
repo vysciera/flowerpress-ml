@@ -7,6 +7,7 @@ import ImageOrganizer from '../components/ImageOrganizer.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import PreviewDialog from '../components/PreviewDialog.vue'
 import { api, apiUpload } from '../lib/api.js'
+import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { renderMarkdown, slugify } from '../lib/text.js'
 import { askConfirm } from '../state/confirm.js'
 import { openLightbox } from '../state/lightbox.js'
@@ -16,8 +17,8 @@ const editSlug = projectEditSlug(route.path)
 const editing = Boolean(editSlug)
 const initializing = ref(editing)
 const form = reactive({
-  type: 'Article', title: '', slug: '', date_year: '', description: '', text: '', status: 'Draft',
-  publish_at: '', sort_order: 0, group: '', collection_view: 'Slideshow', reading_mode: 'Paged', artifact_layout: 'SideBySide', artifact_subtype: 'image', show_artifact_image_info: true, show_backlinks: true, parent_project_id: '',
+  type: 'Collection', title: '', slug: '', date_year: '', description: '', text: '', status: 'Draft',
+  publish_at: '', sort_order: 0, group: '', collection_view: 'Slideshow', reading_mode: 'Paged', artifact_layout: 'SideBySide', artifact_subtype: 'image', application_id: '', application_url: '', application_status: 'offline', show_artifact_image_info: true, show_backlinks: true, parent_project_id: '',
   previous_project_id: '', next_project_id: '', related_project_ids: [], password_hint: '', project_password: '', clear_project_password: false,
   working_copy: false, use_exif_dates: false, publish_exif: false,
 })
@@ -54,9 +55,11 @@ const thumbnailPreview = ref('')
 const previewOpen = ref(false)
 const mediaOpen = ref(false)
 const thumbnailMediaOpen = ref(false)
+const projectImagePickerOpen = ref(false)
+const projectEditorRef = ref(null)
 const revisionsOpen = ref(false)
 const distractionFree = ref(false)
-const collapsed = reactive({ identity: false, content: true, relationships: true, images: true, assets: true })
+const collapsed = reactive({ identity: false, content: true, relationships: true, images: true, assets: true, reviewLinks: true })
 const contactSheetWorkstationOpen = ref(false)
 const imageOrganizerOpen = ref(false)
 const currentImagesCollapsed = ref(true)
@@ -114,6 +117,19 @@ const artifactHasAsset = computed(() => form.type === 'Artifact' && totalAssets.
 const artifactAsset = computed(() => previewAssets.value[0] || null)
 const artifactMediaType = computed(() => form.artifact_subtype || 'image')
 const artifactLayoutClass = computed(() => form.artifact_layout === 'Stacked' ? 'artifact-layout-stacked' : 'artifact-layout-side-by-side')
+const applicationURLScheme = ref('https://')
+const applicationURLAddress = computed({
+  get: () => form.application_url.trim().replace(/^https?:\/\//i, ''),
+  set: (value) => {
+    const address = String(value || '').trim().replace(/^https?:\/\//i, '')
+    form.application_url = address ? `${applicationURLScheme.value}${address}` : ''
+  },
+})
+const applicationPreviewURL = computed(() => /^https?:\/\//i.test(form.application_url.trim()) ? form.application_url.trim() : '')
+function updateApplicationURLScheme() {
+  const address = applicationURLAddress.value
+  form.application_url = address ? `${applicationURLScheme.value}${address}` : ''
+}
 const assetUploadAccept = computed(() => {
   if (form.type !== 'Artifact') return '.zip,.mp3,.wav,.flac,.pdf,.odt,.txt,audio/mpeg,audio/wav,audio/flac,application/pdf,application/zip,text/plain'
   return form.artifact_subtype === 'audio' ? '.mp3,.wav,.flac,audio/mpeg,audio/wav,audio/flac' : '.zip,.pdf,.odt,.txt,application/pdf,application/zip,text/plain'
@@ -136,6 +152,27 @@ const selectedMediaThumbnail = computed(() => {
   if (!thumbnailChoice.value.startsWith('media:')) return null
   const id = thumbnailChoice.value.slice('media:'.length)
   return media.value.find((asset) => String(asset.id) === id) || null
+})
+const selectedProjectThumbnailImage = computed(() => {
+  const [source, id] = thumbnailChoice.value.split(':')
+  const list = source === 'existing' ? keptExisting.value : source === 'library' ? libraryImages.value : source === 'new' ? newImages.value : []
+  return list.find((item) => String(item.id) === id || String(item.localID) === id) || null
+})
+const projectThumbnailLabel = computed(() => {
+  if (thumbnailChoice.value === 'upload') return thumbnailFile.value?.name || 'dedicated upload'
+  if (thumbnailChoice.value === 'preserve') return currentThumbnailImage.value?.title || 'current dedicated thumbnail'
+  if (selectedMediaThumbnail.value) return selectedMediaThumbnail.value.title || selectedMediaThumbnail.value.original_name || 'media library image'
+  if (selectedProjectThumbnailImage.value) return selectedProjectThumbnailImage.value.title || selectedProjectThumbnailImage.value.file?.name || 'attached project image'
+  if (previewImages.value.length) return previewImages.value[0]?.title || 'first attached image'
+  return 'Flowerpress default image'
+})
+const projectThumbnailSource = computed(() => {
+  if (thumbnailChoice.value === 'upload') return 'dedicated upload'
+  if (thumbnailChoice.value === 'preserve') return 'current dedicated thumbnail'
+  if (selectedMediaThumbnail.value) return 'selected from media library'
+  if (selectedProjectThumbnailImage.value) return 'selected from project images'
+  if (previewImages.value.length) return 'first attached image'
+  return 'default thumbnail'
 })
 function mediaIsAdded(asset) {
   return existing.value.some((image) => image.keep && image.url === asset.url) || libraryImages.value.some((image) => image.url === asset.url)
@@ -160,6 +197,11 @@ function removeLibraryAsset(index) { libraryAssets.value.splice(index, 1); mark(
 const previewImages = computed(() => orderedImageEntries.value.map(({ source, image }) =>
   toLightboxItem(source === 'new' ? { ...image, url: image.preview } : image),
 ))
+const projectInlineImageEntries = computed(() => [
+  ...keptExisting.value.map((image) => ({ source: 'existing', image })),
+  ...libraryImages.value.map((image) => ({ source: 'library', image })),
+  ...newImages.value.map((image) => ({ source: 'new', image })),
+])
 const previewAssets = computed(() => [
   ...existingAssets.value.filter((asset) => asset.keep !== false),
   ...libraryAssets.value,
@@ -205,14 +247,14 @@ const previewThumbnail = computed(() => {
   if (thumbnailChoice.value === 'preserve' && currentThumbnailURL.value) {
     return currentThumbnailImage.value || { url: currentThumbnailURL.value, title: form.title, description: '', date: form.date_year, alt_text: form.title, focal_x: 50, focal_y: 50 }
   }
-  return previewImages.value[0] || null
+  return previewImages.value[0] || { url: DEFAULT_IMAGE_URL, title: 'untitled', description: '', date: '', alt_text: 'Flowerpress default image', focal_x: 50, focal_y: 50 }
 })
 
 function toLightboxItem(image) {
   return {
     id: image.id || '', localID: image.localID || '', url: image.url, title: image.title || '', date: image.date || '',
     description: image.description || '', alt_text: image.alt_text || image.title || form.title,
-    focal_x: Number(image.focal_x) || 50, focal_y: Number(image.focal_y) || 50,
+    focal_x: Number(image.focal_x) || 50, focal_y: Number(image.focal_y) || 50, article_layout: image.article_layout || 'center',
     deep_link: image.deep_link || '', srcset: image.srcset || '', sources: image.sources || [], width: image.width || 0, height: image.height || 0, size_bytes: image.size_bytes || 0, color_profile: image.color_profile || '', processing_status: image.processing_status || '',
     captured_at: image.captured_at || '', camera: image.camera || '', lens: image.lens || '', exposure: image.exposure || '', iso: image.iso || '',
     animated: Boolean(image.animated), frame_count: Number(image.frame_count) || 0, duration_ms: Number(image.duration_ms) || 0, poster_url: image.poster_url || '',
@@ -221,6 +263,10 @@ function toLightboxItem(image) {
 function mark() { dirty.value = true }
 function toggleSection(name) { collapsed[name] = !collapsed[name] }
 watch(form, mark, { deep: true })
+watch(() => form.application_url, (url) => {
+  if (/^http:\/\//i.test(String(url || '').trim())) applicationURLScheme.value = 'http://'
+  else if (/^https:\/\//i.test(String(url || '').trim())) applicationURLScheme.value = 'https://'
+})
 watch([existing, libraryImages, newImages], () => { syncImageSequence(); mark() }, { deep: true })
 watch([existingAssets, newAssets, thumbnailChoice, thumbnailFile], mark, { deep: true })
 
@@ -228,7 +274,7 @@ function normalizeImage(image, extra = {}) {
   return {
     id: image.id || '', localID: extra.localID || image.localID || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`,
     url: image.url || '', title: image.title || '', description: image.description || '', date: image.date || '',
-    alt_text: image.alt_text || '', focal_x: Number(image.focal_x) || 50, focal_y: Number(image.focal_y) || 50,
+    alt_text: image.alt_text || '', focal_x: Number(image.focal_x) || 50, focal_y: Number(image.focal_y) || 50, article_layout: image.article_layout || 'center',
     processing_status: image.processing_status || 'ready', width: image.width || 0, height: image.height || 0,
     size_bytes: image.size_bytes || 0, deep_link: image.deep_link || '', srcset: image.srcset || '', sources: image.sources || [], color_profile: image.color_profile || '', sha256: image.sha256 || '',
     captured_at: image.captured_at || '', camera: image.camera || '', lens: image.lens || '', exposure: image.exposure || '', iso: image.iso || '',
@@ -373,7 +419,7 @@ async function load() {
         type: project.type, title: project.title, slug: project.slug || '', date_year: project.date_year || '',
         description: project.description, text: project.text, status: project.status,
         publish_at: project.publish_at ? new Date(project.publish_at).toISOString().slice(0, 16) : '',
-        sort_order: project.sort_order || 0, group: project.group || '', collection_view: project.collection_view || 'Slideshow', reading_mode: project.reading_mode || 'Paged', artifact_layout: project.artifact_layout || 'SideBySide', artifact_subtype: project.artifact_subtype || (project.assets?.[0]?.kind === 'audio' ? 'audio' : (project.assets?.length ? 'file' : 'image')), show_artifact_image_info: project.show_artifact_image_info !== false, show_backlinks: project.show_backlinks !== false,
+        sort_order: project.sort_order || 0, group: project.group || '', collection_view: project.collection_view || 'Slideshow', reading_mode: project.reading_mode || 'Paged', artifact_layout: project.artifact_layout || 'SideBySide', artifact_subtype: project.artifact_subtype || (project.assets?.[0]?.kind === 'audio' ? 'audio' : (project.assets?.length ? 'file' : 'image')), application_id: project.application_id || '', application_url: project.application_url || '', application_status: project.application_status || 'offline', show_artifact_image_info: project.show_artifact_image_info !== false, show_backlinks: project.show_backlinks !== false,
         parent_project_id: project.parent_project_id || '', previous_project_id: project.previous_project_id || '',
         next_project_id: project.next_project_id || '', related_project_ids: project.related_project_ids || [], password_hint: project.password_hint || '', project_password: '', clear_project_password: false,
         working_copy: Boolean(project.working_changes), use_exif_dates: false, publish_exif: false,
@@ -438,17 +484,18 @@ onBeforeUnmount(() => {
 
 async function selectProjectType(next) {
   if (next === form.type) return
-  const needsWarning = form.type === 'Collection' && next === 'Article' && totalImages.value > 1
+  const needsWarning = form.type === 'Collection' && next === 'Document' && totalImages.value > 1
   if (needsWarning) {
     const confirmed = await askConfirm({
       title: 'Change project type?',
-      message: 'The collection images will remain attached, but only the selected thumbnail will appear beside the article text.',
+      message: 'The collection images will remain attached, but only the selected thumbnail will appear beside the document text.',
       confirmLabel: 'change type',
     })
     if (!confirmed) return
   }
   form.type = next
   if (next === 'Artifact' && !form.artifact_subtype) form.artifact_subtype = 'image'
+  if (next === 'Application' && !form.application_status) form.application_status = 'offline'
   mark()
 }
 
@@ -485,7 +532,6 @@ function makeNewImage(file) {
 function selectImages(event) {
   let files = [...(event.target.files || [])]
   if (files.some((file) => file.webkitRelativePath)) files.sort((left, right) => (left.webkitRelativePath || left.name).localeCompare(right.webkitRelativePath || right.name, undefined, { numeric: true, sensitivity: 'base' }))
-  if (form.type === 'Article' && totalImages.value === 0) files = files.slice(0, 1)
   if (form.type === 'Artifact') {
     if (form.artifact_subtype !== 'image') {
       error.value = 'only image artifacts can contain project images'
@@ -570,6 +616,29 @@ function addMedia(asset) {
   ensureThumbnailChoice()
   mark()
 }
+function ensureInlineImageID(image) {
+  if (!image.id) {
+    const token = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`
+    image.id = `project-image-${token}`.toLowerCase().replace(/[^a-z0-9._:-]+/g, '-')
+  }
+  if (!image.article_layout) image.article_layout = 'center'
+  return image.id
+}
+function insertProjectImage(image) {
+  const id = ensureInlineImageID(image)
+  projectEditorRef.value?.insertBlock(`::: image ${id}`)
+  projectImagePickerOpen.value = false
+  mark()
+}
+function addAndInsertMedia(asset) {
+  let image = existing.value.find((item) => item.keep && item.url === asset.url) || libraryImages.value.find((item) => item.url === asset.url)
+  if (!image) {
+    addMedia(asset)
+    image = existing.value.find((item) => item.keep && item.url === asset.url) || libraryImages.value.find((item) => item.url === asset.url)
+  }
+  if (image) insertProjectImage(image)
+}
+
 function sequenceKey(item) { return String(item?.id || item?.localID || item?.url || item?.file?.name || '') }
 function recordSequenceState() {
   const state = {
@@ -780,7 +849,7 @@ function appendProjectFields(data, statusOverride, workingCopy = false) {
 function imagePayload(image) {
   return {
     id: image.id || '', url: image.url || '', title: image.title || '', description: image.description || '', date: image.date || '',
-    alt_text: image.alt_text || '', focal_x: Number(image.focal_x) || 50, focal_y: Number(image.focal_y) || 50,
+    alt_text: image.alt_text || '', focal_x: Number(image.focal_x) || 50, focal_y: Number(image.focal_y) || 50, article_layout: image.article_layout || 'center',
   }
 }
 
@@ -805,20 +874,28 @@ async function submit(statusOverride, workingCopy = false) {
     if (form.type === 'Artifact' && form.artifact_subtype !== 'image' && !totalAssets.value) { error.value = `add a ${form.artifact_subtype} asset before publishing`; return }
     if (form.type !== 'Artifact' && !form.text.trim()) { error.value = 'content is required before publishing'; return }
     if (form.type === 'Collection' && !totalImages.value) { error.value = 'collections require at least one image before publishing'; return }
+    if (form.type === 'Application' && !form.application_url.trim()) { error.value = 'applications require a public URL before publishing'; return }
   }
+  let preserveRedirect = true
   if (editing && (form.slug !== originalSlug.value || projectPath.value !== originalPath.value)) {
-    const proceed = await askConfirm({
-      title: 'Change project URL?',
-      message: `The project will be available at ${projectPath.value}. Previous project addresses will remain active as redirects.`,
-      confirmLabel: 'update URL',
+    const resourceLabel = form.type === 'Artifact' ? 'artifact' : 'project'
+    const choice = await askConfirm({
+      title: `Change ${resourceLabel} URL?`,
+      message: `The ${resourceLabel} will be available at ${projectPath.value}. Choose whether the previous address should continue redirecting here.`,
+      confirmLabel: 'preserve redirect',
+      confirmValue: 'preserve',
+      alternateLabel: 'no redirect',
+      alternateValue: 'discard',
     })
-    if (!proceed) return
+    if (!choice) return
+    preserveRedirect = choice === 'preserve'
   }
   loading.value = true
   uploadProgress.value = 0
   try {
     const data = new FormData()
     appendProjectFields(data, statusOverride, workingCopy)
+    data.append('preserve_redirect', preserveRedirect ? 'true' : 'false')
     data.append('existing_images', JSON.stringify(keptExisting.value.map(imagePayload)))
     data.append('library_images', JSON.stringify(libraryImages.value.map(imagePayload)))
     data.append('new_image_metadata', JSON.stringify(newImages.value.map(imagePayload)))
@@ -918,29 +995,47 @@ async function restoreRevision(revision) {
             <section class="project-setup-block project-setup-type">
               <h3>type / view</h3>
               <div class="segmented project-type-selector" role="group" aria-label="Project type">
-                <button type="button" :class="{ active: form.type === 'Article' }" :aria-pressed="form.type === 'Article'" @click="selectProjectType('Article')">article</button>
+                <button type="button" :class="{ active: form.type === 'Document' }" :aria-pressed="form.type === 'Document'" @click="selectProjectType('Document')">document</button>
                 <button type="button" :class="{ active: form.type === 'Collection' }" :aria-pressed="form.type === 'Collection'" @click="selectProjectType('Collection')">collection</button>
                 <button type="button" :class="{ active: form.type === 'Artifact' }" :aria-pressed="form.type === 'Artifact'" @click="selectProjectType('Artifact')">artifact</button>
+                <button type="button" :class="{ active: form.type === 'Application' }" :aria-pressed="form.type === 'Application'" @click="selectProjectType('Application')">application</button>
               </div>
               <div class="project-view-setting">
                 <label v-if="form.type === 'Collection'">visitor presentation
                   <select v-model="form.collection_view"><option>Slideshow</option><option>Vertical</option><option>Grid</option><option value="ContactSheet">contact sheet</option><option>Interspersed</option></select>
                 </label>
-                <label v-else-if="form.type === 'Article'">article presentation
+                <label v-else-if="form.type === 'Document'">document presentation
                   <select v-model="form.reading_mode"><option>Paged</option><option>Continuous</option></select>
                 </label>
-                <label v-else>artifact subtype
+                <label v-else-if="form.type === 'Artifact'">artifact subtype
                   <select v-model="form.artifact_subtype" aria-label="Artifact subtype" @change="artifactSubtypeChange"><option value="image">image</option><option value="audio">audio</option><option value="file">file</option></select>
                 </label>
+                <template v-else-if="form.type === 'Application'">
+                  <span class="application-view-summary">Flowerpress presents the project record; the application launches on its Microgarden-hosted address.</span>
+                </template>
                 <small>Presentation is authored here. Visitors see the selected view without an alternate reading-mode control.</small>
               </div>
             </section>
+            <section v-if="form.type === 'Application'" class="project-setup-block application-binding-editor">
+              <h3>application / microgarden</h3>
+              <label>deployment reference<input v-model.trim="form.application_id" maxlength="160" placeholder="flowers"></label>
+              <label class="application-url-field">public application URL
+                <span class="application-url-control">
+                  <select v-model="applicationURLScheme" aria-label="Application URL scheme" @change="updateApplicationURLScheme"><option value="https://">https://</option><option value="http://">http://</option></select>
+                  <input v-model="applicationURLAddress" type="text" inputmode="url" maxlength="2040" placeholder="flowers.example.com">
+                </span>
+              </label>
+              <label>runtime state<select v-model="form.application_status"><option value="online">online</option><option value="starting">starting</option><option value="offline">offline</option><option value="unavailable">unavailable</option></select></label>
+              <small>The deployment reference and state are manual in this first pass. The public URL is the only value visitors need to launch the application.</small>
+            </section>
             <section class="project-setup-block project-setup-thumbnail">
               <h3>dedicated thumbnail</h3>
-              <div class="thumbnail-setup-grid">
-                <label v-if="hasDedicatedThumbnail && !selectedMediaThumbnail" class="thumbnail-preserve"><input v-model="thumbnailChoice" type="radio" value="preserve"><img :src="currentThumbnailURL" alt="Current dedicated thumbnail"><span>keep current thumbnail</span></label>
-                <label v-if="selectedMediaThumbnail" class="thumbnail-preserve"><input v-model="thumbnailChoice" type="radio" :value="`media:${selectedMediaThumbnail.id}`"><img :src="selectedMediaThumbnail.poster_url || selectedMediaThumbnail.url" :alt="selectedMediaThumbnail.alt_text || selectedMediaThumbnail.title || 'Selected media thumbnail'"><span>{{ selectedMediaThumbnail.title || selectedMediaThumbnail.original_name || 'selected media' }}</span></label>
-                <label v-if="thumbnailPreview" class="thumbnail-preserve"><input v-model="thumbnailChoice" type="radio" value="upload"><img :src="thumbnailPreview" alt="New dedicated thumbnail"><span>{{ thumbnailFile?.name }}</span></label>
+              <div class="project-thumbnail-selected">
+                <img :src="previewThumbnail?.poster_url || previewThumbnail?.url || DEFAULT_IMAGE_URL" :alt="previewThumbnail?.alt_text || form.title || 'Project thumbnail preview'" :style="{ objectPosition: `${previewThumbnail?.focal_x || 50}% ${previewThumbnail?.focal_y || 50}%` }">
+                <div><strong>{{ projectThumbnailLabel }}</strong><span>{{ projectThumbnailSource }}</span></div>
+              </div>
+              <div class="thumbnail-setup-grid thumbnail-setup-grid--preview">
+                <label v-if="hasDedicatedThumbnail && thumbnailChoice !== 'preserve'" class="thumbnail-source-option"><input v-model="thumbnailChoice" type="radio" value="preserve"><span>restore current dedicated thumbnail</span></label>
                 <div class="thumbnail-setup-actions">
                   <label class="thumbnail-upload-button">upload thumbnail<input class="visually-hidden" type="file" accept="image/jpeg,image/png,image/gif,image/webp" @change="selectThumbnail"></label>
                   <button type="button" @click="thumbnailMediaOpen = !thumbnailMediaOpen">{{ thumbnailMediaOpen ? 'close media library' : 'select existing media' }}</button>
@@ -1015,7 +1110,7 @@ async function restoreRevision(revision) {
 
         <section v-if="form.type !== 'Artifact'" class="editor-panel editor-panel--wide content-editor-panel" :class="{ 'distraction-free-editor': distractionFree }">
           <header><span>03</span><div><h2>content</h2><p>Expanded archive Markdown, stable internal links, alignment blocks, and authored page breaks are rendered in the reading view.</p></div><div class="panel-header-actions"><button type="button" @click="distractionFree = !distractionFree">{{ distractionFree ? 'exit focus' : 'focus editor' }}</button><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.content" :aria-label="collapsed.content ? 'expand content' : 'collapse content'" @click="toggleSection('content')">{{ collapsed.content ? '▸' : '▾' }}</button></div></header>
-          <div v-show="!collapsed.content || distractionFree" class="editor-panel-body"><div class="editor-field"><span class="editor-field-label">content</span><MarkdownEditor v-model="form.text" :rows="distractionFree ? 38 : 24" aria-label="Project text" :internal-links="relationOptions" :allow-page-break="form.type === 'Article'" /></div></div>
+          <div v-show="!collapsed.content || distractionFree" class="editor-panel-body"><div class="editor-field"><span class="editor-field-label">content</span><MarkdownEditor ref="projectEditorRef" v-model="form.text" :rows="distractionFree ? 38 : 24" aria-label="Project text" :internal-links="relationOptions" :allow-page-break="form.type === 'Document'" allow-image-insert @insert-image="projectImagePickerOpen = true" /></div></div>
         </section>
 
         <section v-if="form.type !== 'Artifact' || form.artifact_subtype === 'image'" class="editor-panel editor-panel--wide image-editor-panel">
@@ -1114,7 +1209,8 @@ async function restoreRevision(revision) {
         </section>
 
         <section v-if="editing" class="editor-panel editor-panel--wide review-links-panel">
-          <header><span>07</span><div><h2>private review links</h2><p>Create revocable, optionally expiring access to drafts or other non-public project states.</p></div></header>
+          <header><span>07</span><div><h2>private review links</h2><p>Create revocable, optionally expiring access to drafts or other non-public project states.</p></div><button type="button" class="section-collapse-arrow" :aria-expanded="!collapsed.reviewLinks" :aria-label="collapsed.reviewLinks ? 'expand private review links' : 'collapse private review links'" @click="toggleSection('reviewLinks')">{{ collapsed.reviewLinks ? '▸' : '▾' }}</button></header>
+          <div v-show="!collapsed.reviewLinks" class="editor-panel-body">
           <div class="review-link-create">
             <label>label<input v-model="reviewLabel" placeholder="editor review"></label>
             <label>expires in<input v-model.number="reviewExpiresValue" type="number" min="1" max="365" :disabled="reviewExpiresUnit === 'never'"></label>
@@ -1133,6 +1229,7 @@ async function restoreRevision(revision) {
               <button v-if="reviewLinkState(link) === 'active'" type="button" @click="revokeReviewLink(link)">revoke</button>
             </article>
             <p v-if="!reviewLinks.length">No private review links.</p>
+          </div>
           </div>
         </section>
 
@@ -1163,6 +1260,34 @@ async function restoreRevision(revision) {
       </div>
     </form>
   </section>
+
+  <div v-if="projectImagePickerOpen" class="article-image-picker-overlay" @click.self="projectImagePickerOpen = false">
+    <section class="article-image-picker-dialog" role="dialog" aria-modal="true" aria-label="Insert image into project">
+      <header class="article-image-picker-header"><div><span>insert image</span><strong>project media</strong></div><button type="button" @click="projectImagePickerOpen = false">close</button></header>
+      <label class="article-image-upload-space"><strong>upload image</strong><span>Add images to this project, then insert one at the current cursor.</span><input type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp" @change="selectImages"></label>
+      <section v-if="projectInlineImageEntries.length" class="article-image-picker-section">
+        <header><strong>attached to project</strong><small>{{ projectInlineImageEntries.length }}</small></header>
+        <div class="article-image-picker-grid">
+          <article v-for="entry in projectInlineImageEntries" :key="`project-picker-${entry.source}-${entry.image.id || entry.image.localID}`">
+            <img :src="entry.source === 'new' ? entry.image.preview : (entry.image.poster_url || entry.image.url)" :alt="entry.image.alt_text || entry.image.title || entry.image.file?.name">
+            <span>{{ entry.image.title || entry.image.file?.name || 'untitled image' }}</span>
+            <button type="button" @click="insertProjectImage(entry.image)">insert</button>
+          </article>
+        </div>
+      </section>
+      <section class="article-image-picker-section">
+        <header><strong>media library</strong><small>{{ media.length }}</small></header>
+        <div v-if="media.length" class="article-image-picker-grid">
+          <article v-for="asset in media" :key="`project-picker-media-${asset.id}`">
+            <img :src="asset.poster_url || asset.url" :alt="asset.alt_text || asset.title || asset.original_name">
+            <span>{{ asset.title || asset.original_name || asset.path }}</span>
+            <button type="button" @click="addAndInsertMedia(asset)">{{ mediaIsAdded(asset) ? 'insert' : 'add + insert' }}</button>
+          </article>
+        </div>
+        <p v-else class="compact-owner-empty">No uploaded media.</p>
+      </section>
+    </section>
+  </div>
 
   <ImageOrganizer v-if="imageOrganizerOpen" :images="organizerImages" :selected-ids="organizerImages.map((image) => image.id)" :project-title="form.title" @apply="applyImageOrganization" @close="imageOrganizerOpen = false" />
   <ContactSheetWorkstation v-if="contactSheetWorkstationOpen && editing && form.type === 'Collection'" :project-slug="editSlug" :project-title="form.title" :project-images="keptExisting.map(toLightboxItem)" :selected-image-ids="selectedExistingImages" @close="contactSheetWorkstationOpen = false" />
@@ -1195,10 +1320,22 @@ async function restoreRevision(revision) {
         <div v-if="form.description.trim()" class="artifact-description-box"><span class="artifact-description-heading">description</span><div class="markdown-body" v-html="renderMarkdown(form.description)"></div></div>
         <a v-if="previewArtifactAsset?.download_url" class="artifact-download-link" :href="previewArtifactAsset.download_url">download link</a>
       </section>
+      <section v-else-if="form.type === 'Application'" class="application-project application-project--preview">
+        <div class="application-stage">
+          <img :src="previewThumbnail?.poster_url || previewThumbnail?.url || DEFAULT_IMAGE_URL" :alt="previewThumbnail?.alt_text || form.title || 'Application preview'">
+          <div class="application-launch-panel">
+            <span class="application-runtime-state" :data-state="form.application_status">{{ form.application_status }}</span>
+            <p v-if="form.description">{{ form.description }}</p>
+            <a v-if="applicationPreviewURL" class="application-launch-button" :href="applicationPreviewURL" target="_blank" rel="noopener noreferrer">launch application ↗</a>
+            <span v-else class="application-launch-button is-disabled">application URL not set</span>
+          </div>
+        </div>
+        <div class="reading-copy application-copy"><div class="markdown-body" v-html="renderMarkdown(form.text, { images: previewImages })"></div></div>
+      </section>
       <template v-else>
         <div class="reading-copy preview-reading-copy">
           <img v-if="previewThumbnail" class="preview-cover-float" :src="previewThumbnail.poster_url || previewThumbnail.url" :alt="previewThumbnail.alt_text || previewThumbnail.title || form.title" :style="{ objectPosition: `${previewThumbnail.focal_x || 50}% ${previewThumbnail.focal_y || 50}%` }">
-          <div class="markdown-body" v-html="renderMarkdown(form.text)"></div>
+          <div class="markdown-body" v-html="renderMarkdown(form.text, { images: previewImages })"></div>
         </div>
         <section v-if="form.type === 'Collection' && previewImages.length" class="preview-gallery">
           <figure v-for="(image, index) in previewImages" :key="`${image.url}-${index}`"><img :src="image.poster_url || image.url" :alt="image.alt_text || image.title || `Image ${index + 1}`"><figcaption><strong v-if="image.title">{{ image.title }}</strong><i v-if="image.date">{{ image.date }}</i><p v-if="image.description">{{ image.description }}</p></figcaption></figure>

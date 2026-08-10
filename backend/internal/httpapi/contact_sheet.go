@@ -30,6 +30,7 @@ type contactSheetOptions struct {
 	Spacing         string
 	ImageOrder      []string
 	ImageIDs        map[string]bool
+	PageName        string
 	Title           string
 	Subtitle        string
 	PageNumbers     bool
@@ -45,6 +46,7 @@ func parseContactSheetOptions(r *http.Request) contactSheetOptions {
 		Fit: strings.ToLower(strings.TrimSpace(q.Get("fit"))), Background: strings.ToLower(strings.TrimSpace(q.Get("background"))),
 		Spacing: strings.ToLower(strings.TrimSpace(q.Get("spacing"))), Labels: map[string]bool{}, ImageIDs: map[string]bool{},
 	}
+	options.PageName = strings.TrimSpace(q.Get("page_name"))
 	options.Title = strings.TrimSpace(q.Get("title"))
 	options.Subtitle = strings.TrimSpace(q.Get("subtitle"))
 	options.PageNumbers = q.Get("page_numbers") == "1" || strings.EqualFold(q.Get("page_numbers"), "true")
@@ -331,11 +333,14 @@ func (s *Server) renderContactSheet(binary string, project store.Project, images
 		if title == "" {
 			title = project.Title
 		}
-		siteTitle := "new origami."
-		if s.store != nil {
-			siteTitle = s.store.Settings().SiteTitle
+		pageName := strings.TrimSpace(options.PageName)
+		if pageName == "" {
+			pageName = "new origami."
+			if s.store != nil {
+				pageName = s.store.Settings().SiteTitle
+			}
 		}
-		heading := siteTitle + "\n" + title
+		heading := pageName + "\n" + title
 		if subtitle := strings.TrimSpace(options.Subtitle); subtitle != "" {
 			heading += "\n" + subtitle
 		} else {

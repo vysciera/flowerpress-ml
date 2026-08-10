@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"sort"
@@ -127,6 +128,7 @@ type PublicProjectAsset struct {
 	ID              string  `json:"id"`
 	Kind            string  `json:"kind"`
 	Format          string  `json:"format"`
+	SHA256          string  `json:"sha256,omitempty"`
 	Title           string  `json:"title"`
 	Date            string  `json:"date,omitempty"`
 	Description     string  `json:"description,omitempty"`
@@ -150,7 +152,7 @@ type PublicProjectAsset struct {
 func (a ProjectAsset) Public(projectKey string) PublicProjectAsset {
 	a.Normalize()
 	base := "/api/projects/" + projectKey + "/assets/" + a.ID
-	out := PublicProjectAsset{ID: a.ID, Kind: a.Kind, Format: a.Format, Title: a.Title, Date: a.Date, Description: a.Description, Creator: a.Creator, OriginalName: a.OriginalName, MIMEType: a.MIMEType, SizeBytes: a.SizeBytes, DisplayMode: a.DisplayMode, DownloadEnabled: a.DownloadEnabled, DurationSeconds: a.DurationSeconds, PageCount: a.PageCount, TextPreview: a.TextPreview, ProcessingState: a.ProcessingState, VersionCount: len(a.Versions), ContentURL: base + "/content"}
+	out := PublicProjectAsset{ID: a.ID, Kind: a.Kind, Format: a.Format, SHA256: a.SHA256, Title: a.Title, Date: a.Date, Description: a.Description, Creator: a.Creator, OriginalName: a.OriginalName, MIMEType: a.MIMEType, SizeBytes: a.SizeBytes, DisplayMode: a.DisplayMode, DownloadEnabled: a.DownloadEnabled, DurationSeconds: a.DurationSeconds, PageCount: a.PageCount, TextPreview: a.TextPreview, ProcessingState: a.ProcessingState, VersionCount: len(a.Versions), ContentURL: base + "/content"}
 	if a.DownloadEnabled {
 		out.DownloadURL = base + "/download"
 	}
@@ -180,6 +182,9 @@ type ProjectPublication struct {
 	ReadingMode           string         `json:"reading_mode"`
 	ArtifactLayout        string         `json:"artifact_layout,omitempty"`
 	ArtifactSubtype       string         `json:"artifact_subtype,omitempty"`
+	ApplicationID         string         `json:"application_id,omitempty"`
+	ApplicationURL        string         `json:"application_url,omitempty"`
+	ApplicationStatus     string         `json:"application_status,omitempty"`
 	HideArtifactImageInfo bool           `json:"hide_artifact_image_info,omitempty"`
 	HideBacklinks         bool           `json:"hide_backlinks,omitempty"`
 	ParentProjectID       int64          `json:"parent_project_id,omitempty"`
@@ -196,7 +201,7 @@ type ProjectPublication struct {
 }
 
 func PublicationFromProject(p Project) *ProjectPublication {
-	return &ProjectPublication{RouteCaptured: true, AccessCaptured: true, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title, DateYear: p.DateYear, Description: p.Description, Text: p.Text, Type: p.Type, SortOrder: p.SortOrder, Group: p.Group, CollectionView: p.CollectionView, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, HideArtifactImageInfo: p.HideArtifactImageInfo, HideBacklinks: p.HideBacklinks, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID, NextProjectID: p.NextProjectID, RelatedProjectIDs: append([]int64(nil), p.RelatedProjectIDs...), Images: append([]ProjectImage(nil), p.Images...), Assets: append([]ProjectAsset(nil), p.Assets...), ThumbnailPath: p.ThumbnailPath, ThumbnailImageID: p.ThumbnailImageID, PasswordHash: p.PasswordHash, PasswordHint: p.PasswordHint, PublishedAt: time.Now().UTC()}
+	return &ProjectPublication{RouteCaptured: true, AccessCaptured: true, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title, DateYear: p.DateYear, Description: p.Description, Text: p.Text, Type: p.Type, SortOrder: p.SortOrder, Group: p.Group, CollectionView: p.CollectionView, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, ApplicationID: p.ApplicationID, ApplicationURL: p.ApplicationURL, ApplicationStatus: p.ApplicationStatus, HideArtifactImageInfo: p.HideArtifactImageInfo, HideBacklinks: p.HideBacklinks, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID, NextProjectID: p.NextProjectID, RelatedProjectIDs: append([]int64(nil), p.RelatedProjectIDs...), Images: append([]ProjectImage(nil), p.Images...), Assets: append([]ProjectAsset(nil), p.Assets...), ThumbnailPath: p.ThumbnailPath, ThumbnailImageID: p.ThumbnailImageID, PasswordHash: p.PasswordHash, PasswordHint: p.PasswordHint, PublishedAt: time.Now().UTC()}
 }
 
 func (p Project) PublishedCopy() Project {
@@ -220,6 +225,9 @@ func (p Project) PublishedCopy() Project {
 	p.ReadingMode = v.ReadingMode
 	p.ArtifactLayout = v.ArtifactLayout
 	p.ArtifactSubtype = v.ArtifactSubtype
+	p.ApplicationID = v.ApplicationID
+	p.ApplicationURL = v.ApplicationURL
+	p.ApplicationStatus = v.ApplicationStatus
 	p.HideArtifactImageInfo = v.HideArtifactImageInfo
 	p.HideBacklinks = v.HideBacklinks
 	p.ParentProjectID = v.ParentProjectID
@@ -249,7 +257,59 @@ type SiteSettings struct {
 	FeaturedExhibitionID int64     `json:"featured_exhibition_id,omitempty"`
 	HouseDescription     string    `json:"house_description,omitempty"`
 	HouseDate            string    `json:"house_date,omitempty"`
+	ProjectIndexLayout   string    `json:"project_index_layout,omitempty"`
 	UpdatedAt            time.Time `json:"updated_at,omitempty"`
+}
+
+// ContactSheetPreset stores an owner-defined workstation setup. Options is kept
+// as JSON so the frontend can evolve workstation controls without a database migration.
+type ContactSheetPreset struct {
+	Name    string          `json:"name"`
+	SavedAt time.Time       `json:"saved_at"`
+	Options json.RawMessage `json:"options"`
+}
+
+func (s *Store) ContactSheetPresets() []ContactSheetPreset {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ContactSheetPreset, len(s.database.ContactSheetPresets))
+	copy(out, s.database.ContactSheetPresets)
+	for i := range out {
+		out[i].Options = append(json.RawMessage(nil), out[i].Options...)
+	}
+	return out
+}
+
+func (s *Store) SaveContactSheetPresets(presets []ContactSheetPreset) ([]ContactSheetPreset, error) {
+	if len(presets) > 12 {
+		presets = presets[:12]
+	}
+	cleaned := make([]ContactSheetPreset, 0, len(presets))
+	seen := map[string]bool{}
+	for _, preset := range presets {
+		preset.Name = strings.TrimSpace(preset.Name)
+		if preset.Name == "" || len(preset.Name) > 80 || seen[preset.Name] {
+			continue
+		}
+		if len(preset.Options) == 0 || len(preset.Options) > 64<<10 || !json.Valid(preset.Options) {
+			return nil, errors.New("contact sheet preset options are invalid")
+		}
+		if preset.SavedAt.IsZero() {
+			preset.SavedAt = time.Now().UTC()
+		}
+		preset.Options = append(json.RawMessage(nil), preset.Options...)
+		cleaned = append(cleaned, preset)
+		seen[preset.Name] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.database.ContactSheetPresets = cleaned
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	out := make([]ContactSheetPreset, len(cleaned))
+	copy(out, cleaned)
+	return out, nil
 }
 
 type RestoreRehearsal struct {
@@ -271,6 +331,7 @@ func (s *Store) Settings() SiteSettings {
 	if strings.TrimSpace(out.SiteTitle) == "" {
 		out.SiteTitle = "new origami."
 	}
+	out.ProjectIndexLayout = normalizeProjectIndexLayout(out.ProjectIndexLayout)
 	out.FeaturedProjectIDs = append([]int64(nil), out.FeaturedProjectIDs...)
 	return out
 }
@@ -284,6 +345,7 @@ func (s *Store) SaveSettings(settings SiteSettings) (SiteSettings, error) {
 	settings.Intro = strings.TrimSpace(settings.Intro)
 	settings.HouseDescription = strings.TrimSpace(settings.HouseDescription)
 	settings.HouseDate = strings.TrimSpace(settings.HouseDate)
+	settings.ProjectIndexLayout = normalizeProjectIndexLayout(settings.ProjectIndexLayout)
 	if len(settings.HouseDescription) > 2000 {
 		return SiteSettings{}, errors.New("house node description is too long")
 	}
@@ -298,6 +360,22 @@ func (s *Store) SaveSettings(settings SiteSettings) (SiteSettings, error) {
 	}
 	return settings, nil
 }
+
+func normalizeProjectIndexLayout(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "visual", "classic", "contact-sheet", "ledger", "field", "catalogue", "shelves":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		return "classic"
+	}
+}
+
+func (s *Store) SaveProjectIndexLayout(layout string) (SiteSettings, error) {
+	settings := s.Settings()
+	settings.ProjectIndexLayout = normalizeProjectIndexLayout(layout)
+	return s.SaveSettings(settings)
+}
+
 func (s *Store) LastRehearsal() RestoreRehearsal {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

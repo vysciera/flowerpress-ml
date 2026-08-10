@@ -3,11 +3,13 @@ import { computed, nextTick, ref } from 'vue'
 import { markdownStats, renderMarkdown } from '../lib/text.js'
 
 const model = defineModel({ type: String, default: '' })
+const emit = defineEmits(['insert-image'])
 const props = defineProps({
   rows: { type: Number, default: 20 },
   ariaLabel: { type: String, default: 'Markdown content' },
   internalLinks: { type: Array, default: () => [] },
   allowPageBreak: { type: Boolean, default: false },
+  allowImageInsert: { type: Boolean, default: false },
 })
 const textarea = ref(null)
 const selectedLink = ref('')
@@ -54,6 +56,8 @@ function insertInternalLink() {
   replaceSelection(`[[project:${project.id}|`, ']]', project.title || `project ${project.id}`)
   selectedLink.value = ''
 }
+defineExpose({ insertBlock, replaceSelection })
+
 function onKeydown(event) {
   if (!(event.metaKey || event.ctrlKey)) return
   const key = event.key.toLowerCase()
@@ -84,6 +88,7 @@ function onKeydown(event) {
       <button type="button" @click="align('center')">center</button>
       <button type="button" @click="align('right')">right</button>
       <button v-if="props.allowPageBreak" type="button" @click="insertBlock('::: pagebreak')">page break</button>
+      <button v-if="props.allowImageInsert" type="button" @click="emit('insert-image')">insert image</button>
     </div>
     <div v-if="props.internalLinks.length" class="internal-link-inserter">
       <label>internal link

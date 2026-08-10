@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"regexp"
 	"sort"
@@ -61,7 +60,7 @@ type houseSettingsUpdate struct {
 
 var (
 	markdownProjectIDLink   = regexp.MustCompile(`(?i)\[\[project:([0-9]+)(?:\|[^\]]+)?\]\]|\]\(/project-id/([0-9]+)(?:[#?)][^)]*)?\)`)
-	markdownProjectSlugLink = regexp.MustCompile(`(?i)\[\[project:([a-z0-9][a-z0-9-]*)(?:\|[^\]]+)?\]\]|\]\(/projects/([a-z0-9][a-z0-9-]*)(?:[#?)][^)]*)?\)`)
+	markdownProjectSlugLink = regexp.MustCompile(`(?i)\[\[project:([a-z0-9][a-z0-9-]*)(?:\|[^\]]+)?\]\]|\]\(/(?:projects|articles)/([a-z0-9][a-z0-9-]*)(?:[#?)][^)]*)?\)`)
 )
 
 func topologyProjectKind(projectType string) string {
@@ -70,8 +69,14 @@ func topologyProjectKind(projectType string) string {
 		return "collection"
 	case store.ProjectTypeArtifact:
 		return "artifact"
-	default:
+	case store.ProjectTypeDocument:
+		return "document"
+	case store.ProjectTypeArticle:
 		return "article"
+	case store.ProjectTypeApplication:
+		return "application"
+	default:
+		return "collection"
 	}
 }
 
@@ -82,14 +87,48 @@ func topologyMediaID(image store.PublicProjectImage) string {
 	return "media:url:" + image.URL
 }
 
+func topologyAssetID(asset store.PublicProjectAsset) string {
+	if strings.TrimSpace(asset.SHA256) != "" {
+		return "asset:sha256:" + strings.ToLower(strings.TrimSpace(asset.SHA256))
+	}
+	if strings.TrimSpace(asset.ContentURL) != "" {
+		return "asset:url:" + asset.ContentURL
+	}
+	return "asset:id:" + asset.ID
+}
+
+func topologyResourceReferenceCounts(projects []store.PublicProject) map[string]int {
+	counts := map[string]int{}
+	for _, project := range projects {
+		if project.PasswordProtected {
+			continue
+		}
+		for _, image := range project.Images {
+			counts[topologyMediaID(image)]++
+		}
+		for _, asset := range project.Assets {
+			if asset.DisplayMode == store.AssetDisplayHidden {
+				continue
+			}
+			counts[topologyAssetID(asset)]++
+		}
+	}
+	return counts
+}
+
 func topologyEdgeID(source, target, kind string) string {
 	return source + "|" + target + "|" + kind
 }
 
 func (s *Server) publicHouseOrbitNodeIDs() map[string]bool {
 	valid := map[string]bool{}
-	for _, project := range s.store.Projects(false) {
-		public := project.PublishedCopy().Public()
+	projects := s.store.Projects(false)
+	publicProjects := make([]store.PublicProject, 0, len(projects))
+	for _, project := range projects {
+		publicProjects = append(publicProjects, project.PublishedCopy().Public())
+	}
+	referenceCounts := topologyResourceReferenceCounts(publicProjects)
+	for _, public := range publicProjects {
 		if public.Type != store.ProjectTypeArtifact {
 			continue
 		}
@@ -99,13 +138,19 @@ func (s *Server) publicHouseOrbitNodeIDs() map[string]bool {
 			continue
 		}
 		for _, image := range public.Images {
-			valid[fmt.Sprintf("artifact-media:%d:%s", public.ID, image.ID)] = true
+			id := topologyMediaID(image)
+			if referenceCounts[id] == 1 {
+				valid[id] = true
+			}
 		}
 		for _, asset := range public.Assets {
 			if asset.DisplayMode == store.AssetDisplayHidden {
 				continue
 			}
-			valid[fmt.Sprintf("asset:%d:%s", public.ID, asset.ID)] = true
+			id := topologyAssetID(asset)
+			if referenceCounts[id] == 1 {
+				valid[id] = true
+			}
 		}
 	}
 	return valid
@@ -227,12 +272,15 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 	projects := s.store.Projects(false)
 	publicByID := make(map[int64]store.PublicProject, len(projects))
 	publicByKey := make(map[string]store.PublicProject, len(projects)*2)
+	publicProjects := make([]store.PublicProject, 0, len(projects))
 	for _, project := range projects {
 		public := project.PublishedCopy().Public()
+		publicProjects = append(publicProjects, public)
 		publicByID[public.ID] = public
 		publicByKey[strings.ToLower(public.ResourceName)] = public
 		publicByKey[strings.ToLower(public.Slug)] = public
 	}
+	referenceCounts := topologyResourceReferenceCounts(publicProjects)
 
 	nodes := map[string]topologyNode{}
 	edges := map[string]topologyEdge{}
@@ -276,12 +324,15 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 		Weight:       24,
 	})
 
-	for _, project := range publicByID {
+	for _, project := range publicProjects {
 		projectNodeID := "project:" + strconv.FormatInt(project.ID, 10)
 		kind := topologyProjectKind(project.Type)
 		thumbnail := project.ThumbnailURL
 		if project.ThumbnailImage != nil && project.ThumbnailImage.PosterURL != "" {
 			thumbnail = project.ThumbnailImage.PosterURL
+		}
+		if strings.TrimSpace(thumbnail) == "" {
+			thumbnail = "/flowerpress-default.jpg"
 		}
 		weight := 4 + len(project.Images) + len(project.Assets) + len(project.RelatedProjectIDs)
 		addNode(topologyNode{ID: projectNodeID, Kind: kind, Label: project.Title, Subtitle: project.Type, Description: project.Description, URL: project.LinkURL, ThumbnailURL: thumbnail, Date: project.DateYear, Group: project.Group, Weight: weight})
@@ -300,9 +351,7 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 		if !project.PasswordProtected {
 			for _, image := range project.Images {
 				mediaID := topologyMediaID(image)
-				if isArtifact {
-					mediaID = fmt.Sprintf("artifact-media:%d:%s", project.ID, image.ID)
-				}
+				isArtifactSatellite := isArtifact && referenceCounts[mediaID] == 1
 				label := strings.TrimSpace(image.Title)
 				if label == "" || strings.EqualFold(label, "untitled") {
 					label = "image " + image.ID
@@ -315,11 +364,11 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 				if image.Animated {
 					node.Subtitle = "animated image"
 				}
-				if isArtifact {
+				if isArtifactSatellite {
 					node.HostID = projectNodeID
 				}
 				addNode(node)
-				if isArtifact {
+				if isArtifactSatellite {
 					addEdge(projectNodeID, mediaID, "artifact-satellite", "contains")
 				} else {
 					addEdge(projectNodeID, mediaID, "contains", "contains")
@@ -329,7 +378,8 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 				if asset.DisplayMode == store.AssetDisplayHidden {
 					continue
 				}
-				assetID := fmt.Sprintf("asset:%d:%s", project.ID, asset.ID)
+				assetID := topologyAssetID(asset)
+				isArtifactSatellite := isArtifact && referenceCounts[assetID] == 1
 				kind := "document"
 				switch asset.Kind {
 				case store.AssetKindAudio:
@@ -347,11 +397,11 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 					label = "file"
 				}
 				node := topologyNode{ID: assetID, Kind: kind, Label: label, Subtitle: strings.ToUpper(asset.Format), Description: asset.Description, URL: project.LinkURL + "#asset-" + asset.ID, Date: asset.Date, Weight: 1}
-				if isArtifact {
+				if isArtifactSatellite {
 					node.HostID = projectNodeID
 				}
 				addNode(node)
-				if isArtifact {
+				if isArtifactSatellite {
 					addEdge(projectNodeID, assetID, "artifact-satellite", "contains")
 				} else {
 					addEdge(projectNodeID, assetID, "contains", "contains")
@@ -489,6 +539,7 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 	})
 	response.Stats["nodes"] = len(response.Nodes)
 	response.Stats["edges"] = len(response.Edges)
+	response.Stats["houses"] = s.siteHouseCount(s.store.Projects(includeEditor), s.store.Exhibitions(includeEditor), s.store.ListeningState())
 	return response
 }
 
