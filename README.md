@@ -1,6 +1,6 @@
 # flowerpress
 
-`flowerpress - neworigami` is a self-hosted, single-owner archive for photographic projects, writing, exhibitions, media, and a deterministic flower garden.
+`flowerpress` a photo-centered personal portfolio site.
 
 The production deployment is intentionally small: one Go application, one Caddy reverse proxy, one SQLite database, and one persistent data volume.
 
