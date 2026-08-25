@@ -117,7 +117,7 @@ function displayNodeType(node) {
   return node?.subtitle || node?.kind || 'node'
 }
 function projectMarkClass(node) {
-  return ['article', 'document', 'collection', 'artifact', 'application'].includes(node?.kind) ? `project-type-mark--${node.kind}` : ''
+  return ['article', 'photographic', 'document', 'collection', 'artifact', 'application'].includes(node?.kind) ? `project-type-mark--${node.kind}` : ''
 }
 function associationHeading(node) {
   return node?.kind === 'artifact' ? 'satellites' : 'immediate associations'
@@ -347,6 +347,7 @@ defineExpose({ resetView })
         <g v-for="node in nodes.filter((entry) => !isHouseOrbitingNode(entry))" :key="node.id" class="house-node" :class="nodeClass(node)" :transform="`translate(${pointFor(node).x} ${pointFor(node).y})`" role="button" :aria-label="`${node.kind}: ${node.label}`" @pointerenter="hoveredID = node.id" @pointerleave="hoveredID = ''" @click="selectNode(node, $event)">
           <template v-if="node.kind === 'flowerpress'"><circle r="25" class="flowerpress-ring" /></template>
           <template v-else-if="node.kind === 'article'"><circle r="12" /><circle r="7" /></template>
+          <template v-else-if="node.kind === 'photographic'"><circle r="12" /></template>
           <circle v-else-if="node.kind === 'collection'" r="11" />
           <template v-else-if="node.kind === 'application'"><rect x="-8" y="-8" width="16" height="16" /><circle r="3" /></template>
           <template v-else-if="node.kind === 'exhibition'"><rect class="house-exhibition-square" x="-8" y="-8" width="16" height="16" /><path class="house-exhibition-half" d="M-8,-8 H8 V0 H-8 Z" /></template>
@@ -354,7 +355,7 @@ defineExpose({ resetView })
           <rect v-else-if="node.kind === 'document' || node.kind === 'text' || node.kind === 'archive'" x="-7" y="-7" width="14" height="14" />
           <rect v-else-if="node.kind === 'audio'" x="-6" y="-6" width="12" height="12" rx="6" />
           <circle v-else r="6" />
-          <text v-if="node.kind === 'flowerpress' || node.kind === 'article' || node.kind === 'collection' || node.kind === 'application' || node.kind === 'exhibition'" class="house-node-label" x="17" y="4">{{ node.label }}</text>
+          <text v-if="node.kind === 'flowerpress' || node.kind === 'article' || node.kind === 'photographic' || node.kind === 'collection' || node.kind === 'application' || node.kind === 'exhibition' || node.kind === 'document'" class="house-node-label" x="17" y="4">{{ node.label }}</text>
         </g>
 
         <g class="house-orbit-trails front" aria-hidden="true">

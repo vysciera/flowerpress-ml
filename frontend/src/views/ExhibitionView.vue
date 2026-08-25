@@ -31,7 +31,7 @@ function open(item) {
 </script>
 <template>
   <section class="exhibition-page">
-    
+
     <template v-if="exhibition">
       <div class="page-tools"><a href="/exhibitions" @click="routeClick($event, '/exhibitions')">← exhibitions</a><a v-if="session.authenticated" class="html-button" :href="`/account/exhibitions?edit=${encodeURIComponent(exhibition.slug)}`" @click="routeClick($event, `/account/exhibitions?edit=${encodeURIComponent(exhibition.slug)}`)">edit</a></div>
       <header><h1>{{ exhibition.title }}</h1></header>

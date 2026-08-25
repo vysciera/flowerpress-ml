@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"neworigami/internal/store"
@@ -58,15 +57,10 @@ type houseSettingsUpdate struct {
 	Orbits       []store.HouseOrbitSetting      `json:"orbits"`
 }
 
-var (
-	markdownProjectIDLink   = regexp.MustCompile(`(?i)\[\[project:([0-9]+)(?:\|[^\]]+)?\]\]|\]\(/project-id/([0-9]+)(?:[#?)][^)]*)?\)`)
-	markdownProjectSlugLink = regexp.MustCompile(`(?i)\[\[project:([a-z0-9][a-z0-9-]*)(?:\|[^\]]+)?\]\]|\]\(/(?:projects|articles)/([a-z0-9][a-z0-9-]*)(?:[#?)][^)]*)?\)`)
-)
-
 func topologyProjectKind(projectType string) string {
 	switch projectType {
-	case store.ProjectTypeCollection:
-		return "collection"
+	case store.ProjectTypePhotographic:
+		return "photographic"
 	case store.ProjectTypeArtifact:
 		return "artifact"
 	case store.ProjectTypeDocument:
@@ -76,7 +70,32 @@ func topologyProjectKind(projectType string) string {
 	case store.ProjectTypeApplication:
 		return "application"
 	default:
-		return "collection"
+		return "project"
+	}
+}
+
+func topologyRelationshipPresentation(relationshipType string) (kind, label string, ok bool) {
+	switch relationshipType {
+	case store.RelationshipChildOf:
+		return "child-of", "child of", true
+	case store.RelationshipFollows:
+		return "follows", "follows", true
+	case store.RelationshipPrecedes:
+		return "precedes", "precedes", true
+	case store.RelationshipRelatedTo:
+		return "related", "related to", true
+	case store.RelationshipReferences:
+		return "references", "references", true
+	case store.RelationshipDocuments:
+		return "documents", "documents", true
+	case store.RelationshipDerivedFrom:
+		return "derived-from", "derived from", true
+	case store.RelationshipCompanionTo:
+		return "companion", "companion to", true
+	case store.RelationshipPartOf:
+		return "part-of", "part of", true
+	default:
+		return "", "", false
 	}
 }
 
@@ -132,7 +151,7 @@ func (s *Server) publicHouseOrbitNodeIDs() map[string]bool {
 		if public.Type != store.ProjectTypeArtifact {
 			continue
 		}
-		projectNodeID := "project:" + strconv.FormatInt(public.ID, 10)
+		projectNodeID := public.ResourceID
 		valid[projectNodeID] = true
 		if public.PasswordProtected {
 			continue
@@ -270,20 +289,31 @@ func (s *Server) updateHouseTopology(w http.ResponseWriter, r *http.Request, use
 
 func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyResponse {
 	projects := s.store.Projects(false)
-	publicByID := make(map[int64]store.PublicProject, len(projects))
-	publicByKey := make(map[string]store.PublicProject, len(projects)*2)
+	publicByResourceID := make(map[string]store.PublicProject, len(projects))
 	publicProjects := make([]store.PublicProject, 0, len(projects))
 	for _, project := range projects {
 		public := project.PublishedCopy().Public()
 		publicProjects = append(publicProjects, public)
-		publicByID[public.ID] = public
-		publicByKey[strings.ToLower(public.ResourceName)] = public
-		publicByKey[strings.ToLower(public.Slug)] = public
+		publicByResourceID[public.ResourceID] = public
 	}
 	referenceCounts := topologyResourceReferenceCounts(publicProjects)
+	publicRelationships := s.store.PublicResourceRelationships()
+	publicRelationshipDegree := make(map[string]int)
+	for _, relationship := range publicRelationships {
+		if _, _, ok := topologyRelationshipPresentation(relationship.Type); !ok {
+			continue
+		}
+		if _, ok := publicByResourceID[relationship.SourceResourceID]; ok {
+			publicRelationshipDegree[relationship.SourceResourceID]++
+		}
+		if _, ok := publicByResourceID[relationship.TargetResourceID]; ok {
+			publicRelationshipDegree[relationship.TargetResourceID]++
+		}
+	}
 
 	nodes := map[string]topologyNode{}
 	edges := map[string]topologyEdge{}
+	houseNodeByResourceID := map[string]string{}
 	addNode := func(node topologyNode) {
 		if node.ID == "" || node.Label == "" {
 			return
@@ -311,21 +341,18 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 		edges[id] = topologyEdge{ID: id, Source: source, Target: target, Kind: kind, Label: label, Visible: true}
 	}
 
-	settings := s.store.Settings()
 	addNode(topologyNode{
 		ID:           "flowerpress",
 		Kind:         "flowerpress",
 		Label:        "flowerpress",
 		Subtitle:     "application",
-		Description:  settings.HouseDescription,
-		Date:         settings.HouseDate,
 		URL:          "/projects",
 		ThumbnailURL: "/favicon.ico",
 		Weight:       24,
 	})
 
 	for _, project := range publicProjects {
-		projectNodeID := "project:" + strconv.FormatInt(project.ID, 10)
+		projectNodeID := project.ResourceID
 		kind := topologyProjectKind(project.Type)
 		thumbnail := project.ThumbnailURL
 		if project.ThumbnailImage != nil && project.ThumbnailImage.PosterURL != "" {
@@ -334,22 +361,40 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 		if strings.TrimSpace(thumbnail) == "" {
 			thumbnail = "/flowerpress-default.jpg"
 		}
-		weight := 4 + len(project.Images) + len(project.Assets) + len(project.RelatedProjectIDs)
-		addNode(topologyNode{ID: projectNodeID, Kind: kind, Label: project.Title, Subtitle: project.Type, Description: project.Description, URL: project.LinkURL, ThumbnailURL: thumbnail, Date: project.DateYear, Group: project.Group, Weight: weight})
+		weight := 4 + len(project.Images) + len(project.Assets) + publicRelationshipDegree[project.ResourceID]
+		addNode(topologyNode{ID: projectNodeID, Kind: kind, Label: project.Title, Subtitle: project.Type, Description: project.Description, URL: project.LinkURL, ThumbnailURL: thumbnail, Date: project.DateYear, Weight: weight})
+		houseNodeByResourceID[project.ResourceID] = projectNodeID
 
 		isArtifact := project.Type == store.ProjectTypeArtifact
 		if !isArtifact {
 			addEdge("flowerpress", projectNodeID, "house-member", "held by")
 		}
 
-		if project.Group != "" && !isArtifact {
-			groupID := "group:" + store.Slugify(project.Group)
-			addNode(topologyNode{ID: groupID, Kind: "group", Label: project.Group, Subtitle: "archive group", Weight: 3})
-			addEdge(projectNodeID, groupID, "grouped-in", "grouped in")
-		}
-
 		if !project.PasswordProtected {
+			authoredMediaURLs := map[string]struct{}{}
+			for _, content := range s.store.ProjectContentItems(project.ID, true) {
+				if content.Kind != store.ResourceKindPhotograph || content.Media == nil {
+					continue
+				}
+				label := strings.TrimSpace(content.Title)
+				if label == "" {
+					label = "untitled photograph"
+				}
+				thumbnailURL := content.Media.PosterURL
+				if thumbnailURL == "" {
+					thumbnailURL = content.Media.URL
+				}
+				addNode(topologyNode{ID: content.ResourceID, Kind: "photograph", Label: label, Subtitle: "photograph", Description: content.Caption, URL: project.LinkURL, ThumbnailURL: thumbnailURL, Date: content.Date, Weight: 1, Animated: content.Media.Animated, FrameCount: content.Media.FrameCount, DurationMS: content.Media.DurationMS})
+				houseNodeByResourceID[content.ResourceID] = content.ResourceID
+				addEdge(projectNodeID, content.ResourceID, "contains", "contains")
+				if content.Media.URL != "" {
+					authoredMediaURLs[content.Media.URL] = struct{}{}
+				}
+			}
 			for _, image := range project.Images {
+				if _, authored := authoredMediaURLs[image.URL]; authored {
+					continue
+				}
 				mediaID := topologyMediaID(image)
 				isArtifactSatellite := isArtifact && referenceCounts[mediaID] == 1
 				label := strings.TrimSpace(image.Title)
@@ -409,59 +454,17 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 			}
 		}
 
-		if isArtifact {
-			continue
-		}
-		for _, relation := range []struct {
-			id    int64
-			kind  string
-			label string
-		}{
-			{project.ParentProjectID, "child-of", "child of"},
-			{project.PreviousProjectID, "follows", "follows"},
-			{project.NextProjectID, "precedes", "precedes"},
-		} {
-			if target, ok := publicByID[relation.id]; ok && target.Type != store.ProjectTypeArtifact {
-				addEdge(projectNodeID, "project:"+strconv.FormatInt(relation.id, 10), relation.kind, relation.label)
-			}
-		}
-		for _, id := range project.RelatedProjectIDs {
-			if target, ok := publicByID[id]; ok && target.Type != store.ProjectTypeArtifact {
-				addEdge(projectNodeID, "project:"+strconv.FormatInt(id, 10), "related", "related to")
-			}
-		}
-		markdownSource := project.Description + "\n" + project.Text
-		for _, match := range markdownProjectIDLink.FindAllStringSubmatch(markdownSource, -1) {
-			value := match[1]
-			if value == "" {
-				value = match[2]
-			}
-			id, _ := strconv.ParseInt(value, 10, 64)
-			if target, ok := publicByID[id]; ok && target.Type != store.ProjectTypeArtifact {
-				addEdge(projectNodeID, "project:"+value, "references", "references")
-			}
-		}
-		for _, match := range markdownProjectSlugLink.FindAllStringSubmatch(markdownSource, -1) {
-			value := strings.ToLower(match[1])
-			if value == "" {
-				value = strings.ToLower(match[2])
-			}
-			if target, ok := publicByKey[value]; ok && target.Type != store.ProjectTypeArtifact {
-				addEdge(projectNodeID, "project:"+strconv.FormatInt(target.ID, 10), "references", "references")
-			}
-		}
 	}
 
-	for _, exhibition := range s.store.Exhibitions(false) {
-		exhibitionID := "exhibition:" + strconv.FormatInt(exhibition.ID, 10)
+	publicExhibitions := s.store.Exhibitions(false)
+	publicExhibitionIDs := make(map[string]struct{}, len(publicExhibitions))
+	for _, exhibition := range publicExhibitions {
+		exhibitionID := exhibition.ResourceID
+		publicExhibitionIDs[exhibitionID] = struct{}{}
 		addNode(topologyNode{ID: exhibitionID, Kind: "exhibition", Label: exhibition.Title, Subtitle: "Exhibition", URL: exhibition.LinkURL, Weight: 4 + len(exhibition.Items)})
+		houseNodeByResourceID[exhibition.ResourceID] = exhibitionID
 		addEdge("flowerpress", exhibitionID, "house-member", "held by")
 		for _, item := range exhibition.Items {
-			project, ok := publicByID[item.Project.ID]
-			if !ok || project.Type == store.ProjectTypeArtifact {
-				continue
-			}
-			addEdge("project:"+strconv.FormatInt(item.Project.ID, 10), exhibitionID, "exhibited-in", "exhibited in")
 			if item.Image != nil {
 				mediaID := topologyMediaID(*item.Image)
 				if _, ok := nodes[mediaID]; ok {
@@ -469,6 +472,47 @@ func (s *Server) buildHouseTopology(includeHidden, includeEditor bool) topologyR
 				}
 			}
 		}
+	}
+	// Exhibition membership is a canonical resource association. Use the shared
+	// membership layer for Project→Exhibition topology edges rather than reading
+	// the Exhibition aggregate fields a second time.
+	seenExhibitionMembers := map[string]struct{}{}
+	for _, membership := range s.store.ResourceMemberships() {
+		if membership.Role != store.MembershipExhibitionProject && membership.Role != store.MembershipExhibitionItem {
+			continue
+		}
+		if _, public := publicExhibitionIDs[membership.ContainerResourceID]; !public {
+			continue
+		}
+		project, ok := publicByResourceID[membership.MemberResourceID]
+		if !ok || project.Type == store.ProjectTypeArtifact {
+			continue
+		}
+		key := membership.MemberResourceID + "|" + membership.ContainerResourceID
+		if _, duplicate := seenExhibitionMembers[key]; duplicate {
+			continue
+		}
+		seenExhibitionMembers[key] = struct{}{}
+		addEdge(membership.MemberResourceID, membership.ContainerResourceID, "exhibited-in", "exhibited in")
+	}
+
+	for _, relationship := range publicRelationships {
+		sourceNodeID, sourceOK := houseNodeByResourceID[relationship.SourceResourceID]
+		targetNodeID, targetOK := houseNodeByResourceID[relationship.TargetResourceID]
+		if !sourceOK || !targetOK {
+			continue
+		}
+		if source, ok := publicByResourceID[relationship.SourceResourceID]; ok && source.Type == store.ProjectTypeArtifact {
+			continue
+		}
+		if target, ok := publicByResourceID[relationship.TargetResourceID]; ok && target.Type == store.ProjectTypeArtifact {
+			continue
+		}
+		kind, label, ok := topologyRelationshipPresentation(relationship.Type)
+		if !ok {
+			continue
+		}
+		addEdge(sourceNodeID, targetNodeID, kind, label)
 	}
 
 	nodeSettings, edgeSettings := s.store.HouseSettings()
@@ -556,7 +600,7 @@ func houseWordCount(values ...string) int {
 func (s *Server) siteHouseCount(projects []store.Project, exhibitions []store.PublicExhibition, listening store.ListeningState) int {
 	count := 0
 	for _, project := range projects {
-		count += houseWordCount(project.Title, project.Description, project.Text, project.Group, project.PasswordHint)
+		count += houseWordCount(project.Title, project.Description, project.Text, project.PasswordHint)
 		for _, image := range project.Images {
 			count += houseWordCount(image.Title, image.Description, image.AltText)
 		}
@@ -576,7 +620,7 @@ func (s *Server) siteHouseCount(projects []store.Project, exhibitions []store.Pu
 		}
 	}
 	settings := s.store.Settings()
-	count += houseWordCount(settings.SiteTitle, settings.Intro, settings.HouseDescription)
+	count += houseWordCount(settings.SiteTitle, settings.Intro)
 	for _, motd := range listening.MOTDs {
 		count += houseWordCount(motd.Text)
 	}

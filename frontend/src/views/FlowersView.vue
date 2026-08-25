@@ -34,31 +34,49 @@ function drawCenterFlower() {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
 
+  // Render once to an unrotated scratch canvas, then center the actual
+  // painted alpha mass rather than the font's em box. This keeps the
+  // asymmetrical Flowerpress glyph visually pinned to the rotation axis.
+  const scratch = document.createElement('canvas')
+  scratch.width = cssSize
+  scratch.height = cssSize
+  const scratchCtx = scratch.getContext('2d', { willReadFrequently: true })
+  if (!scratchCtx) return
+
+  scratchCtx.clearRect(0, 0, cssSize, cssSize)
+  scratchCtx.fillStyle = '#111'
+  scratchCtx.font = `${fontSize}px ${fontFamily}`
+  scratchCtx.textAlign = 'center'
+  scratchCtx.textBaseline = 'middle'
+  scratchCtx.fillText('𖧷', cssSize / 2, cssSize / 2)
+
+  const pixels = scratchCtx.getImageData(0, 0, cssSize, cssSize).data
+  let weight = 0
+  let weightedX = 0
+  let weightedY = 0
+  for (let y = 0; y < cssSize; y += 1) {
+    for (let x = 0; x < cssSize; x += 1) {
+      const alpha = pixels[((y * cssSize) + x) * 4 + 3]
+      if (!alpha) continue
+      weight += alpha
+      weightedX += x * alpha
+      weightedY += y * alpha
+    }
+  }
+
+  const paintedCenterX = weight ? weightedX / weight : cssSize / 2
+  const paintedCenterY = weight ? weightedY / weight : cssSize / 2
+  const offsetX = (cssSize / 2) - paintedCenterX
+  const offsetY = (cssSize / 2) - paintedCenterY
+
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, cssSize, cssSize)
-  ctx.fillStyle = '#111'
-  ctx.font = `${fontSize}px ${fontFamily}`
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'alphabetic'
-
-  const glyph = '𖧷'
-  const metrics = ctx.measureText(glyph)
-  const left = metrics.actualBoundingBoxLeft || 0
-  const right = metrics.actualBoundingBoxRight || metrics.width
-  const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.75
-  const descent = metrics.actualBoundingBoxDescent || fontSize * 0.25
-
-  // Place the center of the glyph's actual painted pixels at the exact
-  // center of the square canvas. The canvas can then rotate around 50/50
-  // without inheriting the font's asymmetric em-box or baseline metrics.
-  const x = (cssSize / 2) - ((right - left) / 2)
-  const baseline = (cssSize / 2) + ((ascent - descent) / 2)
-  ctx.fillText(glyph, x, baseline)
+  ctx.drawImage(scratch, offsetX, offsetY)
 }
 
 function spinCenter() {
   const direction = Math.random() < 0.5 ? -1 : 1
-  centerSpinMs.value = Math.round(between(620, 940))
+  centerSpinMs.value = Math.round(between(1500, 2000))
   centerRotation.value += direction * 360
 }
 

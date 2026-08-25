@@ -12,9 +12,10 @@ import ContactSheetWorkstation from '../components/ContactSheetWorkstation.vue'
 import ImageOrganizer from '../components/ImageOrganizer.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import PreviewDialog from '../components/PreviewDialog.vue'
+import ProjectLivePreview from '../components/ProjectLivePreview.vue'
 import { api, apiUpload } from '../lib/api.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
-import { APPLICATION_STATUS_VALUES, PROJECT_STATUS_VALUES, joinHTTPURL, splitHTTPURL } from '../lib/resources.js'
+import { APPLICATION_STATUS_VALUES, publicationLabel, PRESENTATION_PROFILES, PUBLICATION_LIFECYCLE_VALUES, PUBLICATION_VISIBILITY_VALUES, splitHTTPURL, joinHTTPURL } from '../lib/resources.js'
 import { renderMarkdown, slugify } from '../lib/text.js'
 import { useFormSections } from '../composables/useFormSections.js'
 import { useProjectRevisions } from '../composables/useProjectRevisions.js'
@@ -28,12 +29,17 @@ const editing = Boolean(editSlug)
 const projectAPIBase = editing ? `/api/projects/${encodeURIComponent(editSlug)}` : ''
 const initializing = ref(editing)
 const form = reactive({
-  type: 'Collection', title: '', slug: '', date_year: '', description: '', text: '', status: 'Draft',
-  publish_at: '', sort_order: 0, group: '', collection_view: 'Slideshow', reading_mode: 'Paged', artifact_layout: 'SideBySide', artifact_subtype: 'image', application_id: '', application_url: '', application_status: 'offline', show_artifact_image_info: true, show_backlinks: true, parent_project_id: '',
+  type: 'Document', title: '', slug: '', date_year: '', description: '', text: '', lifecycle: 'draft', visibility: 'private',
+  publish_at: '', unpublish_at: '', sort_order: 0, presentation_profile: PRESENTATION_PROFILES.STANDARD, alternate_presentations: [], photographic_grid_columns: 2, reading_mode: 'Paged', artifact_layout: 'SideBySide', artifact_subtype: 'image', application_id: '', application_url: '', application_status: 'offline', show_artifact_image_info: true, show_backlinks: true, parent_project_id: '',
   previous_project_id: '', next_project_id: '', related_project_ids: [], password_hint: '', project_password: '', clear_project_password: false,
   working_copy: false, use_exif_dates: false, publish_exif: false,
+  discovery_title: '', discovery_description: '', discovery_canonical_url: '', discovery_social_title: '', discovery_social_description: '', discovery_social_image_url: '', discovery_indexing: 'inherit',
 })
+const LIFECYCLE_VALUES = PUBLICATION_LIFECYCLE_VALUES
+const VISIBILITY_VALUES = PUBLICATION_VISIBILITY_VALUES
+const publicationStatusLabel = computed(() => publicationLabel(form.lifecycle, form.visibility, form.publish_at))
 const projectID = ref(null)
+const projectResourceID = ref('')
 const resourceName = ref('')
 const originalSlug = ref('')
 const originalTitle = ref('')
@@ -49,7 +55,6 @@ const selectedExistingImages = ref([])
 const draggedExistingIndex = ref(-1)
 const sequenceHistory = ref([])
 const imageSequence = ref([])
-const sequencePreviewOpen = ref(false)
 const wasPublished = ref(false)
 const media = ref([])
 const assetLibrary = ref([])
@@ -57,6 +62,11 @@ const libraryAssets = ref([])
 const assetLibraryOpen = ref(false)
 const assetLibraryFilter = ref('all')
 const allProjects = ref([])
+const photographs = ref([])
+const resourceCollections = ref([])
+const projectContents = ref([])
+const contentPickerOpen = ref(false)
+const contentCollectionID = ref('')
 const { revisions, loadRevisions } = useProjectRevisions(projectAPIBase, editing)
 const currentThumbnailURL = ref('')
 const currentThumbnailImage = ref(null)
@@ -64,13 +74,15 @@ const thumbnailChoice = ref('')
 const thumbnailFile = ref(null)
 const thumbnailPreview = ref('')
 const previewOpen = ref(false)
+const previewMode = ref(false)
+const previewView = ref('')
 const mediaOpen = ref(false)
 const thumbnailMediaOpen = ref(false)
 const projectImagePickerOpen = ref(false)
 const projectEditorRef = ref(null)
 const revisionsOpen = ref(false)
 const distractionFree = ref(false)
-const { collapsed, toggleSection } = useFormSections({ identity: false, content: true, relationships: true, images: true, assets: true, reviewLinks: true })
+const { collapsed, toggleSection } = useFormSections({ identity: false, content: true, contents: true, relationships: true, images: true, assets: true, reviewLinks: true, discovery: true })
 const contactSheetWorkstationOpen = ref(false)
 const imageOrganizerOpen = ref(false)
 const currentImagesCollapsed = ref(true)
@@ -112,12 +124,30 @@ const orderedImageEntries = computed(() => {
   const seen = new Set(ordered.map((entry) => entry.token))
   return [...ordered, ...entries.filter((entry) => !seen.has(entry.token))]
 })
-const organizerImages = computed(() => orderedImageEntries.value.map(({ source, image, token }) => ({
-  id: token,
-  url: source === 'new' ? image.preview : image.url,
-  title: image.title || image.file?.name || 'untitled',
-  date: image.date || '',
-})))
+const organizerImages = computed(() => orderedImageEntries.value.map(({ source, image, token }, index) => {
+  const photograph = existingPhotographForImage(image)
+  const content = photograph ? projectContents.value.find((item) => item.resource_id === photograph.resource_id) : null
+  return {
+    id: token,
+    source,
+    url: source === 'new' ? image.preview : image.url,
+    poster_url: source === 'new' ? image.preview : (image.poster_url || image.url),
+    srcset: source === 'new' ? '' : (image.srcset || ''),
+    title: image.title || image.file?.name || 'untitled',
+    date: image.date || '',
+    alt_text: image.alt_text || '',
+    description: image.description || '',
+    focal_x: Number(image.focal_x) || 50,
+    focal_y: Number(image.focal_y) || 50,
+    authored: Boolean(content),
+    author_as_photograph: Boolean(image.author_as_photograph),
+    resource_id: content?.resource_id || photograph?.resource_id || '',
+    display_width: content ? contentDisplayWidth(content) : (image.display_width || 'large'),
+    spread_id: content ? contentSpreadID(content) : (image.spread_id || ''),
+    spread_note: content ? contentSpreadNote(content) : (image.spread_note || ''),
+    spread_prose_enabled: content ? Boolean(content.metadata?.spread_prose_enabled === 'true' || contentSpreadNote(content)) : Boolean(image.spread_prose_enabled || image.spread_note),
+  }
+}))
 const totalAssets = computed(() => existingAssets.value.filter((asset) => asset.keep !== false).length + libraryAssets.value.length + newAssets.value.length)
 const artifactHasImages = computed(() => form.type === 'Artifact' && totalImages.value > 0)
 const artifactHasAsset = computed(() => form.type === 'Artifact' && totalAssets.value > 0)
@@ -151,6 +181,135 @@ const defaultResourceName = computed(() => {
 const projectPath = computed(() => `/projects/${form.slug || defaultResourceName.value}`)
 const hasDedicatedThumbnail = computed(() => currentThumbnailURL.value && !existing.value.some((image) => image.url === currentThumbnailURL.value))
 const relationOptions = computed(() => allProjects.value.filter((project) => project.id !== projectID.value))
+const artifactConnectionOptions = computed(() => relationOptions.value.filter((project) => project.type === 'Artifact'))
+const artifactConnectionIDs = computed(() => new Set((form.related_project_ids || []).filter((id) => artifactConnectionOptions.value.some((artifact) => String(artifact.id) === String(id))).map((id) => String(id))))
+function toggleArtifactConnection(artifact) {
+  const current = new Set((form.related_project_ids || []).map((id) => String(id)))
+  const key = String(artifact.id)
+  if (current.has(key)) current.delete(key)
+  else current.add(key)
+  form.related_project_ids = [...current].map((id) => Number(id) || id)
+  mark()
+}
+const photographicProject = computed(() => form.type === 'Photographic')
+function presentationOptionsForType(type) {
+  if (type === 'Photographic') return [
+    PRESENTATION_PROFILES.SLIDESHOW, PRESENTATION_PROFILES.CONTACT_SHEET, PRESENTATION_PROFILES.VERTICAL,
+    PRESENTATION_PROFILES.GRID, PRESENTATION_PROFILES.FIELD,
+  ]
+  if (type === 'Artifact') return [PRESENTATION_PROFILES.ARTIFACT]
+  if (type === 'Application') return [PRESENTATION_PROFILES.APPLICATION]
+  return [PRESENTATION_PROFILES.STANDARD, PRESENTATION_PROFILES.READER]
+}
+const presentationOptions = computed(() => presentationOptionsForType(form.type))
+function presentationLabel(value) { return String(value || '').replaceAll('_', ' ') }
+function defaultPresentationForType(type) {
+  if (type === 'Photographic') return PRESENTATION_PROFILES.SLIDESHOW
+  if (type === 'Artifact') return PRESENTATION_PROFILES.ARTIFACT
+  if (type === 'Application') return PRESENTATION_PROFILES.APPLICATION
+  return PRESENTATION_PROFILES.STANDARD
+}
+function requiredPresentationForForm(type, profile) {
+  const value = String(profile || '').trim().toLowerCase()
+  if (!presentationOptionsForType(type).includes(value)) throw new Error(`Project has invalid canonical presentation: ${profile || '(empty)'}`)
+  return value
+}
+function toggleAlternatePresentation(profile) {
+  const current = new Set(form.alternate_presentations || [])
+  if (current.has(profile)) current.delete(profile)
+  else current.add(profile)
+  form.alternate_presentations = [...current].filter((value) => value !== form.presentation_profile)
+  mark()
+}
+const previewAvailableViews = computed(() => photographicProject.value
+  ? [form.presentation_profile, ...(form.alternate_presentations || [])].filter((value, index, values) => value && values.indexOf(value) === index)
+  : [form.presentation_profile])
+function openLivePreview() { previewView.value = form.presentation_profile; previewMode.value = true }
+watch(() => form.presentation_profile, (value) => { if (!previewAvailableViews.value.includes(previewView.value)) previewView.value = value })
+const contentCandidates = computed(() => {
+  const selected = new Set(projectContents.value.map((item) => item.resource_id))
+  const photoItems = photographs.value.map((photograph) => ({
+    resource_id: photograph.resource_id, kind: 'photograph', title: photograph.title || 'untitled',
+    caption: photograph.caption || '', date: photograph.date || '', alt_text: photograph.alt_text || '', media: media.value.find((asset) => Number(asset.id) === Number(photograph.media_id)) || null,
+  }))
+  return photoItems.filter((item) => !selected.has(item.resource_id))
+})
+const photographContentCount = computed(() => projectContents.value.filter((item) => item.kind === 'photograph').length)
+const selectedContentCollection = computed(() => resourceCollections.value.find((item) => String(item.collection?.id) === String(contentCollectionID.value)) || null)
+const collectionContentCandidates = computed(() => {
+  const selected = new Set(projectContents.value.map((item) => item.resource_id))
+  return (selectedContentCollection.value?.members || []).filter((item) => item.resource_id && item.resource_id !== projectResourceID.value && !selected.has(item.resource_id) && item.kind === 'photograph')
+})
+
+const projectCollectionMemberships = computed(() => new Set(resourceCollections.value
+  .filter((item) => (item.members || []).some((member) => member.resource_id === projectResourceID.value))
+  .map((item) => Number(item.collection?.id))))
+
+async function toggleProjectCollection(item) {
+  if (!editing || !projectResourceID.value || !item?.collection?.id) {
+    message.value = 'Save the project once before assigning it to Collections.'
+    return
+  }
+  error.value = ''
+  try {
+    const isMember = (item.members || []).some((member) => member.resource_id === projectResourceID.value)
+    const members = isMember
+      ? item.members.filter((member) => member.resource_id !== projectResourceID.value)
+      : [...(item.members || []), { resource_id: projectResourceID.value, position: (item.members || []).length + 1, metadata: {} }]
+    const result = await api(`/api/account/collections/${item.collection.id}`, {
+      method: 'PUT', body: JSON.stringify({
+        title: item.collection.title, description: item.collection.description || '', purpose: item.collection.purpose || '', archived: Boolean(item.collection.archived_at),
+        members: members.map((member, index) => ({ resource_id: member.resource_id, position: index + 1, metadata: member.metadata || {} })),
+      }),
+    })
+    item.collection = result.collection
+    item.members = result.members
+    message.value = isMember ? `Removed from ${item.collection.title}.` : `Added to ${item.collection.title}.`
+  } catch (caught) { error.value = caught.message }
+}
+
+function normalizeProjectContent(item = {}) {
+  return {
+    membership_id: Number(item.membership_id) || 0, resource_id: item.resource_id || item.member_resource_id || '',
+    kind: item.kind || 'resource', role: item.role || 'project_content', position: Number(item.position) || 0,
+    metadata: { ...(item.metadata || {}) }, title: item.title || item.project?.title || 'untitled', caption: item.caption || '',
+    date: item.date || '', alt_text: item.alt_text || '', thumbnail_url: item.thumbnail_url || '', media: item.media || null, project: item.project || null,
+  }
+}
+function contentDisplayWidth(item) { return item.metadata?.display_width || 'large' }
+function contentSpreadID(item) { return item.metadata?.spread_id || '' }
+function contentSpreadNote(item) { return item.metadata?.spread_note || '' }
+function addProjectContent(item, closePicker = true) {
+  if (!item?.resource_id || projectContents.value.some((current) => current.resource_id === item.resource_id)) return
+  projectContents.value.push(normalizeProjectContent({ ...item, position: projectContents.value.length + 1 }))
+  if (closePicker) contentPickerOpen.value = false
+  mark()
+}
+function addCollectionContents() {
+  const items = [...collectionContentCandidates.value]
+  for (const item of items) addProjectContent(item, false)
+  renumberProjectContents()
+  if (items.length) message.value = `${items.length} resource${items.length === 1 ? '' : 's'} added from ${selectedContentCollection.value?.collection?.title || 'Collection'}.`
+}
+function removeProjectContent(index) { projectContents.value.splice(index, 1); renumberProjectContents(); mark() }
+function moveProjectContent(index, delta) {
+  const target = index + delta
+  if (target < 0 || target >= projectContents.value.length) return
+  const copy = [...projectContents.value]
+  ;[copy[index], copy[target]] = [copy[target], copy[index]]
+  projectContents.value = copy
+  renumberProjectContents()
+  mark()
+}
+function renumberProjectContents() { projectContents.value.forEach((item, index) => { item.position = index + 1 }) }
+function projectContentsPayload() {
+  renumberProjectContents()
+  return projectContents.value.map((item) => ({ member_resource_id: item.resource_id, position: item.position, metadata: item.metadata || {} }))
+}
+function projectContentPreview(item) {
+  if (item.kind === 'photograph') return item.media?.poster_url || item.media?.url || item.thumbnail_url || DEFAULT_IMAGE_URL
+  return item.project?.thumbnail_url || item.project?.image_url || item.thumbnail_url || DEFAULT_IMAGE_URL
+}
 const selectedMediaThumbnail = computed(() => {
   if (!thumbnailChoice.value.startsWith('media:')) return null
   const id = thumbnailChoice.value.slice('media:'.length)
@@ -200,6 +359,16 @@ function removeLibraryAsset(index) { libraryAssets.value.splice(index, 1); mark(
 const previewImages = computed(() => orderedImageEntries.value.map(({ source, image }) =>
   toLightboxItem(source === 'new' ? { ...image, url: image.preview } : image),
 ))
+const authoredPhotographPreviewImages = computed(() => projectContents.value
+  .filter((item) => item.kind === 'photograph' && item.media?.url)
+  .map((item) => toLightboxItem({
+    id: `photograph-${item.membership_id || item.position}`, url: item.media.url, poster_url: item.media.poster_url || '',
+    title: item.title || '', description: item.caption || '', date: item.date || '', alt_text: item.alt_text || item.media.alt_text || item.title || '',
+    width: item.media.width || 0, height: item.media.height || 0, size_bytes: item.media.size_bytes || 0, processing_status: item.media.processing_status || '',
+    srcset: item.media.srcset || '', sources: item.media.sources || [], animated: Boolean(item.media.animated), frame_count: Number(item.media.frame_count) || 0, duration_ms: Number(item.media.duration_ms) || 0,
+    display_width: contentDisplayWidth(item), spread_id: contentSpreadID(item), spread_note: contentSpreadNote(item),
+  })))
+const photographicPreviewImages = computed(() => authoredPhotographPreviewImages.value.length ? authoredPhotographPreviewImages.value : previewImages.value)
 const projectInlineImageEntries = computed(() => [
   ...keptExisting.value.map((image) => ({ source: 'existing', image })),
   ...libraryImages.value.map((image) => ({ source: 'library', image })),
@@ -261,15 +430,20 @@ function toLightboxItem(image) {
     deep_link: image.deep_link || '', srcset: image.srcset || '', sources: image.sources || [], width: image.width || 0, height: image.height || 0, size_bytes: image.size_bytes || 0, color_profile: image.color_profile || '', processing_status: image.processing_status || '',
     captured_at: image.captured_at || '', camera: image.camera || '', lens: image.lens || '', exposure: image.exposure || '', iso: image.iso || '',
     animated: Boolean(image.animated), frame_count: Number(image.frame_count) || 0, duration_ms: Number(image.duration_ms) || 0, poster_url: image.poster_url || '',
+    display_width: image.display_width || 'large', spread_id: image.spread_id || '', spread_note: image.spread_note || '',
   }
 }
 function mark() { dirty.value = true }
+watch(() => form.presentation_profile, (profile) => {
+  form.alternate_presentations = (form.alternate_presentations || []).filter((value) => value !== profile && presentationOptions.value.includes(value))
+})
 watch(form, mark, { deep: true })
 watch(() => form.application_url, (url) => {
   applicationURLScheme.value = splitHTTPURL(url, applicationURLScheme.value).scheme
 })
 watch([existing, libraryImages, newImages], () => { syncImageSequence(); mark() }, { deep: true })
 watch([existingAssets, newAssets, thumbnailChoice, thumbnailFile], mark, { deep: true })
+watch(projectContents, mark, { deep: true })
 
 function normalizeImage(image, extra = {}) {
   return {
@@ -279,8 +453,22 @@ function normalizeImage(image, extra = {}) {
     processing_status: image.processing_status || 'ready', width: image.width || 0, height: image.height || 0,
     size_bytes: image.size_bytes || 0, deep_link: image.deep_link || '', srcset: image.srcset || '', sources: image.sources || [], color_profile: image.color_profile || '', sha256: image.sha256 || '',
     captured_at: image.captured_at || '', camera: image.camera || '', lens: image.lens || '', exposure: image.exposure || '', iso: image.iso || '',
-    animated: Boolean(image.animated), frame_count: Number(image.frame_count) || 0, duration_ms: Number(image.duration_ms) || 0, poster_url: image.poster_url || '', ...extra,
+    animated: Boolean(image.animated), frame_count: Number(image.frame_count) || 0, duration_ms: Number(image.duration_ms) || 0, poster_url: image.poster_url || '', author_as_photograph: image.author_as_photograph === false ? false : (Boolean(image.author_as_photograph) || form.type !== 'Artifact'), ...extra,
   }
+}
+
+function backingMediaForImage(image) {
+  if (!image?.url) return null
+  return media.value.find((asset) => asset.url === image.url || asset.poster_url === image.url) || null
+}
+function existingPhotographForImage(image) {
+  const asset = backingMediaForImage(image)
+  if (!asset) return null
+  return photographs.value.find((photograph) => Number(photograph.media_id) === Number(asset.id)) || null
+}
+function imageAuthoredInProject(image) {
+  const photograph = existingPhotographForImage(image)
+  return Boolean(photograph && projectContents.value.some((item) => item.resource_id === photograph.resource_id))
 }
 function assetKindForFile(file) {
   const format = String(file?.name || '').split('.').pop()?.toLowerCase() || ''
@@ -314,14 +502,18 @@ function assetPresentationOptions(asset) {
 }
 
 async function loadSupportingData() {
-  const [projectData, mediaData, assetData] = await Promise.all([
+  const [projectData, mediaData, assetData, photographData, collectionData] = await Promise.all([
     api('/api/projects?admin=1&limit=100'),
     api('/api/media'),
     api('/api/account/assets'),
+    api('/api/photographs'),
+    api('/api/account/collections?include_members=1'),
   ])
   allProjects.value = projectData.projects || []
   media.value = mediaData.media || []
   assetLibrary.value = assetData.assets || []
+  photographs.value = photographData.photographs || []
+  resourceCollections.value = collectionData.collections || []
 }
 
 async function maybeRestoreAutosave() {
@@ -344,6 +536,8 @@ async function maybeRestoreAutosave() {
     libraryImages.value = Array.isArray(stored.libraryImages) ? stored.libraryImages.map((image) => normalizeImage(image)) : []
     if (Array.isArray(stored.existingAssets)) { const byID = new Map(existingAssets.value.map((asset) => [asset.id, asset])); existingAssets.value = stored.existingAssets.map((saved) => ({ ...byID.get(saved.id), ...saved })).filter((asset) => asset.id) }
     libraryAssets.value = Array.isArray(stored.libraryAssets) ? stored.libraryAssets.map((asset) => normalizeAsset(asset, { source_project_id: asset.source_project_id, source_asset_id: asset.source_asset_id, source_key: asset.source_key, reused: true })) : []
+    projectContents.value = Array.isArray(stored.projectContents) ? stored.projectContents.map(normalizeProjectContent) : projectContents.value
+    renumberProjectContents()
     thumbnailChoice.value = stored.thumbnailChoice || thumbnailChoice.value
     imageSequence.value = Array.isArray(stored.imageSequence) ? stored.imageSequence : imageSequence.value
     syncImageSequence()
@@ -362,21 +556,27 @@ async function load() {
       const project = data.project
       Object.assign(form, {
         type: project.type, title: project.title, slug: project.slug || '', date_year: project.date_year || '',
-        description: project.description, text: project.text, status: project.status,
-        publish_at: project.publish_at ? new Date(project.publish_at).toISOString().slice(0, 16) : '',
-        sort_order: project.sort_order || 0, group: project.group || '', collection_view: project.collection_view || 'Slideshow', reading_mode: project.reading_mode || 'Paged', artifact_layout: project.artifact_layout || 'SideBySide', artifact_subtype: project.artifact_subtype || (project.assets?.[0]?.kind === 'audio' ? 'audio' : (project.assets?.length ? 'file' : 'image')), application_id: project.application_id || '', application_url: project.application_url || '', application_status: project.application_status || 'offline', show_artifact_image_info: project.show_artifact_image_info !== false, show_backlinks: project.show_backlinks !== false,
+        description: project.description, text: project.text,
+        lifecycle: project.publication?.lifecycle || 'draft', visibility: project.publication?.visibility || 'private',
+        publish_at: project.publication?.publish_at ? new Date(project.publication.publish_at).toISOString().slice(0, 16) : '',
+        unpublish_at: project.publication?.unpublish_at ? new Date(project.publication.unpublish_at).toISOString().slice(0, 16) : '',
+        sort_order: project.sort_order || 0, presentation_profile: requiredPresentationForForm(project.type, project.presentation_profile), alternate_presentations: (project.alternate_presentations || []).map((value) => requiredPresentationForForm(project.type, value)).filter((value, index, values) => value !== requiredPresentationForForm(project.type, project.presentation_profile) && values.indexOf(value) === index), photographic_grid_columns: project.photographic_grid_columns || 2, reading_mode: project.reading_mode || 'Paged', artifact_layout: project.artifact_layout || 'SideBySide', artifact_subtype: project.artifact_subtype || (project.assets?.[0]?.kind === 'audio' ? 'audio' : (project.assets?.length ? 'file' : 'image')), application_id: project.application_id || '', application_url: project.application_url || '', application_status: project.application_status || 'offline', show_artifact_image_info: project.show_artifact_image_info !== false, show_backlinks: project.show_backlinks !== false,
         parent_project_id: project.parent_project_id || '', previous_project_id: project.previous_project_id || '',
         next_project_id: project.next_project_id || '', related_project_ids: project.related_project_ids || [], password_hint: project.password_hint || '', project_password: '', clear_project_password: false,
         working_copy: Boolean(project.working_changes), use_exif_dates: false, publish_exif: false,
+        discovery_title: project.discovery?.title || '', discovery_description: project.discovery?.description || '', discovery_canonical_url: project.discovery?.canonical_url || '', discovery_social_title: project.discovery?.social_title || '', discovery_social_description: project.discovery?.social_description || '', discovery_social_image_url: project.discovery?.social_image_url || '', discovery_indexing: project.discovery?.indexing || 'inherit',
       })
       projectID.value = project.id
+      projectResourceID.value = project.resource_id || ''
       resourceName.value = project.resource_name || ''
       originalSlug.value = project.slug || ''
       originalTitle.value = project.title
       originalPath.value = project.link_url
       projectUpdatedAt.value = project.updated_at
       projectPasswordProtected.value = Boolean(project.password_protected)
-      wasPublished.value = project.status === 'Published' || Boolean(project.working_changes)
+      wasPublished.value = project.publication?.lifecycle === 'published' || Boolean(project.working_changes)
+      projectContents.value = (data.contents || []).map(normalizeProjectContent)
+      renumberProjectContents()
       existingAssets.value = (project.assets || []).map((asset) => normalizeAsset(asset, { keep: true }))
       const images = project.images?.length ? project.images : (project.image_urls || []).map((url) => ({ url }))
       existing.value = images.map((image) => normalizeImage(image, { keep: true }))
@@ -407,6 +607,7 @@ function saveAutosave() {
     libraryImages: libraryImages.value.map(({ file, preview, ...image }) => image),
     existingAssets: existingAssets.value.map(({ file, replacementFile, replacementPreview, ...asset }) => asset),
     libraryAssets: libraryAssets.value.map(({ file, replacementFile, replacementPreview, ...asset }) => asset),
+    projectContents: projectContents.value.map((item) => ({ ...item, media: item.media ? { ...item.media } : null, project: item.project ? { ...item.project } : null })),
     thumbnailChoice: thumbnailChoice.value, imageSequence: imageSequence.value,
   }
   localStorage.setItem(autosaveKey.value, JSON.stringify(saved))
@@ -427,16 +628,18 @@ onBeforeUnmount(() => {
 
 async function selectProjectType(next) {
   if (next === form.type) return
-  const needsWarning = form.type === 'Collection' && next === 'Document' && totalImages.value > 1
+  const needsWarning = form.type === 'Photographic' && next === 'Document' && totalImages.value > 1
   if (needsWarning) {
     const confirmed = await askConfirm({
       title: 'Change project type?',
-      message: 'The collection images will remain attached, but only the selected thumbnail will appear beside the document text.',
+      message: 'The photographic images and authored Photograph resources will remain attached, but the document presentation will no longer use the photographic presentation tools.',
       confirmLabel: 'change type',
     })
     if (!confirmed) return
   }
   form.type = next
+  form.presentation_profile = defaultPresentationForType(next)
+  form.alternate_presentations = []
   if (next === 'Artifact' && !form.artifact_subtype) form.artifact_subtype = 'image'
   if (next === 'Application' && !form.application_status) form.application_status = 'offline'
   mark()
@@ -468,31 +671,57 @@ function artifactSubtypeChange() {
 }
 
 function makeNewImage(file) {
-  return normalizeImage({}, {
+  const image = normalizeImage({}, {
     file, preview: URL.createObjectURL(file), title: '', description: '', date: '', alt_text: '', focal_x: 50, focal_y: 50,
   })
+  if (globalThis.createImageBitmap) {
+    globalThis.createImageBitmap(file).then((bitmap) => { image.width = bitmap.width; image.height = bitmap.height; bitmap.close?.() }).catch(() => {})
+  }
+  return image
 }
-function selectImages(event) {
+async function selectImages(event) {
   let files = [...(event.target.files || [])]
+  event.target.value = ''
   if (files.some((file) => file.webkitRelativePath)) files.sort((left, right) => (left.webkitRelativePath || left.name).localeCompare(right.webkitRelativePath || right.name, undefined, { numeric: true, sensitivity: 'base' }))
   if (form.type === 'Artifact') {
-    if (form.artifact_subtype !== 'image') {
-      error.value = 'only image artifacts can contain project images'
-      event.target.value = ''
-      return
-    }
-    if (artifactHasAsset.value) {
-      error.value = 'remove the artifact file before adding images'
-      event.target.value = ''
-      return
-    }
+    if (form.artifact_subtype !== 'image') { error.value = 'only image artifacts can contain project images'; return }
+    if (artifactHasAsset.value) { error.value = 'remove the artifact file before adding images'; return }
     const remaining = Math.max(0, 3 - totalImages.value)
     if (files.length > remaining) error.value = 'artifacts support up to three images'
     files = files.slice(0, remaining)
   }
-  newImages.value.push(...files.map(makeNewImage))
-  event.target.value = ''
+  if (!files.length) return
+
+  // Folder/file imports reuse the canonical MediaAsset when the bytes are
+  // already known. This keeps one hash identity and prevents a duplicate
+  // project-image record from being rewritten as a new upload on save.
+  const mediaByHash = new Map(media.value.filter((asset) => asset.sha256).map((asset) => [String(asset.sha256).toLowerCase(), asset]))
+  syncImageSequence()
+  const appendedTokens = []
+  let reusedCount = 0
+  for (const file of files) {
+    let reused = null
+    try {
+      const hash = await sha256File(file)
+      if (hash) reused = mediaByHash.get(hash.toLowerCase()) || null
+    } catch { /* hashing is an optimization; upload remains a safe fallback */ }
+    if (reused) {
+      const token = addMedia(reused)
+      if (token && !imageSequence.value.includes(token) && !appendedTokens.includes(token)) appendedTokens.push(token)
+      reusedCount += 1
+      continue
+    }
+    const image = makeNewImage(file)
+    newImages.value.push(image)
+    appendedTokens.push(imageSequenceToken('new', image))
+  }
+  syncImageSequence()
+  // Preserve the selection/folder order for newly introduced items rather than
+  // regrouping reused Media ahead of fresh uploads by source type.
+  const appended = new Set(appendedTokens)
+  imageSequence.value = [...imageSequence.value.filter((token) => !appended.has(token)), ...appendedTokens]
   ensureThumbnailChoice()
+  if (reusedCount) message.value = `${reusedCount} existing image${reusedCount === 1 ? '' : 's'} reused from the Media Library.`
   mark()
 }
 function selectAssets(event) {
@@ -539,25 +768,27 @@ function toggleExistingAsset(asset) {
   mark()
 }
 function addMedia(asset) {
-  if (form.type === 'Artifact' && artifactHasAsset.value) { error.value = 'remove the artifact file before adding images'; return }
-  if (form.type === 'Artifact' && totalImages.value >= 3) { error.value = 'artifacts support up to three images'; return }
+  if (form.type === 'Artifact' && artifactHasAsset.value) { error.value = 'remove the artifact file before adding images'; return '' }
+  if (form.type === 'Artifact' && totalImages.value >= 3) { error.value = 'artifacts support up to three images'; return '' }
   const retained = existing.value.find((image) => image.url === asset.url)
   if (retained) {
     retained.keep = true
     ensureThumbnailChoice()
     mark()
-    return
+    return imageSequenceToken('existing', retained)
   }
-  if (libraryImages.value.some((image) => image.url === asset.url)) return
-  libraryImages.value.push(normalizeImage({
+  const reused = libraryImages.value.find((image) => image.url === asset.url)
+  if (reused) return imageSequenceToken('library', reused)
+  const image = normalizeImage({
     url: asset.url, title: asset.title || '', alt_text: asset.alt_text || '', width: asset.width,
-    height: asset.height, size_bytes: asset.size_bytes, processing_status: asset.processing_status,
+    height: asset.height, size_bytes: asset.size_bytes, processing_status: asset.processing_status, sha256: asset.sha256 || '',
     srcset: asset.srcset || '', sources: asset.sources || [], animated: Boolean(asset.animated),
-    frame_count: Number(asset.frame_count) || 0, duration_ms: Number(asset.duration_ms) || 0,
-    poster_url: asset.poster_url || '',
-  }, { mediaAssetID: asset.id }))
+    frame_count: Number(asset.frame_count) || 0, duration_ms: Number(asset.duration_ms) || 0, poster_url: asset.poster_url || '',
+  }, { mediaAssetID: asset.id })
+  libraryImages.value.push(image)
   ensureThumbnailChoice()
   mark()
+  return imageSequenceToken('library', image)
 }
 function ensureInlineImageID(image) {
   if (!image.id) {
@@ -683,14 +914,41 @@ function sortExisting(field) {
 }
 function reverseList(listRef) { recordSequenceState(); listRef.value = [...listRef.value].reverse(); mark() }
 function sortNewByName() { recordSequenceState(); newImages.value = [...newImages.value].sort((a, b) => a.file.name.localeCompare(b.file.name, undefined, { numeric: true })); mark() }
-function applyImageOrganization({ order, selectedIds }) {
+function applyImageOrganization({ order, selectedIds, thumbnailToken, items = [] }) {
   recordSequenceState()
-  imageSequence.value = (order || []).map(String)
+  const updates = new Map(items.map((item) => [String(item.id), item]))
+  for (const entry of currentImageSequenceEntries()) {
+    const update = updates.get(entry.token)
+    if (!update) continue
+    Object.assign(entry.image, {
+      title: update.title || '', date: update.date || '', alt_text: update.alt_text || '', description: update.description || '',
+      focal_x: Number(update.focal_x) || 50, focal_y: Number(update.focal_y) || 50,
+      author_as_photograph: Boolean(update.author_as_photograph), display_width: update.display_width || 'large',
+      spread_id: String(update.spread_id || ''), spread_note: update.spread_note || '', spread_prose_enabled: Boolean(update.spread_prose_enabled),
+    })
+    if (update.resource_id) {
+      const content = projectContents.value.find((item) => item.resource_id === update.resource_id)
+      if (content) {
+        const metadata = { ...(content.metadata || {}), display_width: update.display_width || 'large', spread_id: String(update.spread_id || ''), spread_note: update.spread_note || '', spread_prose_enabled: update.spread_prose_enabled ? 'true' : '' }
+        delete metadata.note
+        content.metadata = metadata
+      }
+    }
+  }
+  const selected = new Set((selectedIds || []).map(String))
+  existing.value.forEach((image) => { image.keep = selected.has(imageSequenceToken('existing', image)) })
+  const removedNew = newImages.value.filter((image) => !selected.has(imageSequenceToken('new', image)))
+  removedNew.forEach((image) => { if (image.preview) URL.revokeObjectURL(image.preview) })
+  libraryImages.value = libraryImages.value.filter((image) => selected.has(imageSequenceToken('library', image)))
+  newImages.value = newImages.value.filter((image) => selected.has(imageSequenceToken('new', image)))
+  imageSequence.value = (order || []).map(String).filter((token) => selected.has(token))
   const positions = new Map(imageSequence.value.map((token, index) => [token, index]))
   existing.value = [...existing.value].sort((left, right) => (positions.get(imageSequenceToken('existing', left)) ?? 999999) - (positions.get(imageSequenceToken('existing', right)) ?? 999999))
   libraryImages.value = [...libraryImages.value].sort((left, right) => (positions.get(imageSequenceToken('library', left)) ?? 999999) - (positions.get(imageSequenceToken('library', right)) ?? 999999))
   newImages.value = [...newImages.value].sort((left, right) => (positions.get(imageSequenceToken('new', left)) ?? 999999) - (positions.get(imageSequenceToken('new', right)) ?? 999999))
-  selectedExistingImages.value = (selectedIds || []).filter((id) => String(id).startsWith('existing:')).map((id) => String(id).slice('existing:'.length))
+  selectedExistingImages.value = [...selected].filter((id) => id.startsWith('existing:')).map((id) => id.slice('existing:'.length))
+  if (thumbnailToken && selected.has(String(thumbnailToken))) thumbnailChoice.value = String(thumbnailToken)
+  ensureThumbnailChoice()
   imageOrganizerOpen.value = false
   mark()
 }
@@ -727,6 +985,20 @@ function setFocal(event, image) {
   image.focal_x = Math.round(((event.clientX - bounds.left) / bounds.width) * 100)
   image.focal_y = Math.round(((event.clientY - bounds.top) / bounds.height) * 100)
   mark()
+}
+function centerFocal(image) { image.focal_x = 50; image.focal_y = 50; mark() }
+function titleToAlt(image) { if (image.title?.trim()) { image.alt_text = image.title.trim(); mark() } }
+function filenameToTitle(image) {
+  const name = image.file?.name || ''
+  if (!name) return
+  image.title = name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim()
+  mark()
+}
+async function sha256File(file) {
+  if (!file || !globalThis.crypto?.subtle) return ''
+  const buffer = await file.arrayBuffer()
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer)
+  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, '0')).join('')
 }
 function ensureThumbnailChoice() {
   const choice = thumbnailChoice.value
@@ -780,15 +1052,33 @@ function fileProgress(index) {
   const count = Math.max(newImages.value.length + (thumbnailFile.value ? 1 : 0), 1)
   return Math.max(0, Math.min(100, uploadProgress.value * count - index * 100))
 }
-function appendProjectFields(data, statusOverride, workingCopy = false) {
-  const payload = { ...form, status: statusOverride || form.status, working_copy: workingCopy }
+function appendProjectFields(data, mode = 'normal', workingCopy = false) {
+  const payload = { ...form }
+  let lifecycle = form.lifecycle
+  let visibility = form.visibility
+  let publishAt = form.publish_at
+  if (mode === 'draft' && !workingCopy) {
+    lifecycle = 'draft'
+    visibility = 'private'
+    publishAt = ''
+  } else if (mode === 'draft' && workingCopy) {
+    // A working-copy save does not remove an already-published resource from
+    // the public archive; it only leaves the new edits unpublished.
+    lifecycle = 'published'
+  }
+  payload.lifecycle = lifecycle
+  payload.visibility = visibility
+  payload.publish_at = publishAt
+  payload.working_copy = workingCopy
   Object.entries(payload).forEach(([key, value]) => {
     if (key === 'show_backlinks') data.append('hide_backlinks', value ? 'false' : 'true')
     else if (key === 'show_artifact_image_info') data.append('hide_artifact_image_info', value ? 'false' : 'true')
     else if (key === 'related_project_ids') data.append(key, JSON.stringify(value || []))
+    else if (key === 'alternate_presentations') data.append(key, JSON.stringify(value || []))
     else data.append(key, value ?? '')
   })
 }
+
 function imagePayload(image) {
   return {
     id: image.id || '', url: image.url || '', title: image.title || '', description: image.description || '', date: image.date || '',
@@ -796,10 +1086,10 @@ function imagePayload(image) {
   }
 }
 
-async function submit(statusOverride, workingCopy = false) {
+async function submit(mode = 'normal', workingCopy = false) {
   error.value = ''
   message.value = ''
-  const effectiveStatus = statusOverride || form.status
+  const effectiveLifecycle = mode === 'draft' && !workingCopy ? 'draft' : form.lifecycle
   if (form.type === 'Artifact') {
     if (form.artifact_subtype === 'image') {
       if (totalImages.value > 3) { error.value = 'image artifacts support up to three images'; return }
@@ -812,11 +1102,11 @@ async function submit(statusOverride, workingCopy = false) {
       if (asset && form.artifact_subtype === 'file' && asset.kind === 'audio') { error.value = 'file artifacts require a non-audio file'; return }
     }
   }
-  if (effectiveStatus !== 'Draft') {
+  if (!workingCopy && effectiveLifecycle === 'published') {
     if (form.type === 'Artifact' && form.artifact_subtype === 'image' && !totalImages.value) { error.value = 'add at least one image before publishing'; return }
     if (form.type === 'Artifact' && form.artifact_subtype !== 'image' && !totalAssets.value) { error.value = `add a ${form.artifact_subtype} asset before publishing`; return }
-    if (form.type !== 'Artifact' && !form.text.trim()) { error.value = 'content is required before publishing'; return }
-    if (form.type === 'Collection' && !totalImages.value) { error.value = 'collections require at least one image before publishing'; return }
+    if (!['Artifact', 'Photographic'].includes(form.type) && !form.text.trim()) { error.value = 'content is required before publishing'; return }
+    if (form.type === 'Photographic' && !totalImages.value && !photographContentCount.value) { error.value = 'photographic projects require at least one image or Photograph resource before publishing'; return }
     if (form.type === 'Application' && !form.application_url.trim()) { error.value = 'applications require a public URL before publishing'; return }
   }
   let preserveRedirect = true
@@ -837,12 +1127,24 @@ async function submit(statusOverride, workingCopy = false) {
   uploadProgress.value = 0
   try {
     const data = new FormData()
-    appendProjectFields(data, statusOverride, workingCopy)
+    appendProjectFields(data, mode, workingCopy)
+    data.append('resource_contents', JSON.stringify(projectContentsPayload()))
     data.append('preserve_redirect', preserveRedirect ? 'true' : 'false')
     data.append('existing_images', JSON.stringify(keptExisting.value.map(imagePayload)))
     data.append('library_images', JSON.stringify(libraryImages.value.map(imagePayload)))
     data.append('new_image_metadata', JSON.stringify(newImages.value.map(imagePayload)))
     data.append('image_sequence', JSON.stringify(serverImageSequence()))
+    const authorPositions = orderedImageEntries.value.flatMap((entry, index) => entry.image.author_as_photograph ? [index + 1] : [])
+    data.append('author_image_positions', JSON.stringify(authorPositions))
+    data.append('author_image_metadata', JSON.stringify(Object.fromEntries(orderedImageEntries.value.flatMap((entry, index) => {
+      if (!entry.image.author_as_photograph) return []
+      return [[String(index + 1), {
+        display_width: entry.image.display_width || 'large',
+        spread_id: String(entry.image.spread_id || ''),
+        spread_note: entry.image.spread_note || '',
+        spread_prose_enabled: entry.image.spread_prose_enabled ? 'true' : '',
+      }]]
+    }))))
     newImages.value.forEach((image) => data.append('images', image.file))
     if (thumbnailChoice.value.startsWith('existing:')) data.append('thumbnail_existing_id', thumbnailChoice.value.slice('existing:'.length))
     if (thumbnailChoice.value.startsWith('library:')) {
@@ -866,7 +1168,7 @@ async function submit(statusOverride, workingCopy = false) {
     data.append('new_asset_metadata', JSON.stringify(uploadingAssets.map((asset) => assetPayload(asset, asset.replacementFile ? asset.id : ''))))
     uploadingAssets.forEach((asset) => data.append('assets', asset.file || asset.replacementFile))
     const endpoint = editing ? `/api/projects/${encodeURIComponent(editSlug)}` : '/api/projects'
-    const result = await apiUpload(endpoint, { method: editing ? 'PUT' : 'POST', body: data, onProgress: (value) => { uploadProgress.value = value } })
+    const result = await apiUpload(endpoint, { method: editing ? 'PUT' : 'POST', body: data, onProgress: (value) => { uploadProgress.value = value }, busyMessage: 'saving project...', successMessage: editing ? 'project saved' : 'project created' })
     localStorage.removeItem(autosaveKey.value)
     dirty.value = false
     await navigate(result.project.link_url, { bypassGuard: true })
@@ -898,10 +1200,11 @@ function revisionChanges(revision) {
   const fields = [
     ['type', snapshot.type, form.type], ['title', snapshot.title, form.title], ['slug', snapshot.slug || '', form.slug || ''],
     ['date', snapshot.date_year || '', form.date_year || ''], ['description', snapshot.description || '', form.description || ''],
-    ['content', snapshot.text || '', form.text || ''], ['status', snapshot.status || '', form.status || ''],
-    ['group', snapshot.group || '', form.group || ''], ['sort order', Number(snapshot.sort_order) || 0, Number(form.sort_order) || 0],
-    ['collection view', snapshot.collection_view || 'Slideshow', form.collection_view || 'Slideshow'], ['reading mode', snapshot.reading_mode || 'Paged', form.reading_mode || 'Paged'], ['artifact layout', snapshot.artifact_layout || 'SideBySide', form.artifact_layout || 'SideBySide'], ['artifact subtype', snapshot.artifact_subtype || 'image', form.artifact_subtype || 'image'], ['artifact image information', snapshot.show_artifact_image_info !== false, form.show_artifact_image_info !== false], ['backlinks visibility', snapshot.show_backlinks !== false, form.show_backlinks !== false],
+    ['content', snapshot.text || '', form.text || ''], ['lifecycle', snapshot.publication?.lifecycle || 'draft', form.lifecycle], ['visibility', snapshot.publication?.visibility || 'private', form.visibility],
+    ['sort order', Number(snapshot.sort_order) || 0, Number(form.sort_order) || 0],
+    ['presentation', snapshot.presentation_profile || defaultPresentationForType(snapshot.type), form.presentation_profile], ['reading mode', snapshot.reading_mode || 'Paged', form.reading_mode || 'Paged'], ['artifact layout', snapshot.artifact_layout || 'SideBySide', form.artifact_layout || 'SideBySide'], ['artifact subtype', snapshot.artifact_subtype || 'image', form.artifact_subtype || 'image'], ['artifact image information', snapshot.show_artifact_image_info !== false, form.show_artifact_image_info !== false], ['backlinks visibility', snapshot.show_backlinks !== false, form.show_backlinks !== false],
     ['relationships', JSON.stringify([snapshot.parent_project_id || 0, snapshot.previous_project_id || 0, snapshot.next_project_id || 0, snapshot.related_project_ids || []]), JSON.stringify([Number(form.parent_project_id) || 0, Number(form.previous_project_id) || 0, Number(form.next_project_id) || 0, form.related_project_ids || []])],
+    ['contents', JSON.stringify((revision.content_memberships || []).map((item) => item.member_resource_id)), JSON.stringify(projectContents.value.map((item) => item.resource_id))],
     ['images', JSON.stringify((snapshot.images || []).map((image) => [image.url, image.title, image.date, image.description, image.alt_text, image.focal_x, image.focal_y])), JSON.stringify(previewImages.value.map((image) => [image.url, image.title, image.date, image.description, image.alt_text, image.focal_x, image.focal_y]))],
     ['thumbnail', snapshot.thumbnail_url || snapshot.image_url || '', previewThumbnail.value?.url || ''],
     ['files', JSON.stringify((snapshot.assets || []).map((asset) => [asset.id, asset.title, asset.display_mode, asset.download_enabled])), JSON.stringify([...existingAssets.value.filter((asset) => asset.keep !== false), ...libraryAssets.value, ...newAssets.value].map((asset) => [asset.id || asset.source_key || asset.localID, asset.title, asset.display_mode, asset.download_enabled]))],
@@ -931,7 +1234,23 @@ async function restoreRevision(revision) {
       <FlashMessage :message="error" kind="error" />
       <FlashMessage :message="message" />
 
-      <div class="project-editor-grid">
+      <section v-if="previewMode" class="project-preview-studio">
+        <div class="project-preview-visitor-page">
+          <div class="page-tools project-preview-tools"><span>← projects</span><span>visitor preview · {{ previewView || form.presentation_profile }}</span></div>
+          <ProjectLivePreview :form="form" :images="photographicProject ? photographicPreviewImages : previewImages" :thumbnail="previewThumbnail" :view="previewView || form.presentation_profile" />
+        </div>
+        <aside class="project-preview-editor-dock" aria-label="Live project preview controls">
+          <header><strong>project preview</strong><small>form changes appear in the visitor mockup immediately</small></header>
+          <label>title<input v-model="form.title"></label>
+          <label v-if="photographicProject">preview view<select v-model="previewView"><option v-for="profile in previewAvailableViews" :key="`preview-${profile}`" :value="profile">{{ presentationLabel(profile) }}</option></select></label>
+          <label v-else>presentation<select v-model="form.presentation_profile"><option v-for="profile in presentationOptions" :key="`preview-primary-${profile}`" :value="profile">{{ presentationLabel(profile) }}</option></select></label>
+          <label>description<textarea v-model="form.description" rows="5" placeholder="optional"></textarea></label>
+          <MarkdownEditor v-model="form.text" :rows="12" aria-label="Live preview project editor" :internal-links="relationOptions" :allow-page-break="form.type === 'Document'" allow-image-insert @insert-image="projectImagePickerOpen = true" />
+          <div class="editor-actions"><button type="button" @click="projectImagePickerOpen = true">insert image</button><button type="button" @click="previewMode = false">back to full form</button></div>
+        </aside>
+      </section>
+
+      <div v-else class="project-editor-grid">
         <section class="editor-panel editor-panel--wide editor-panel--actions publishing-routing-panel">
           <header><span>01</span><div><h2>project setup</h2><p>Choose the project form, visitor presentation, publication state, and route.</p></div></header>
           <div class="project-setup-grid">
@@ -939,24 +1258,26 @@ async function restoreRevision(revision) {
               <h3>type / view</h3>
               <div class="segmented project-type-selector" role="group" aria-label="Project type">
                 <button type="button" :class="{ active: form.type === 'Document' }" :aria-pressed="form.type === 'Document'" @click="selectProjectType('Document')">document</button>
-                <button type="button" :class="{ active: form.type === 'Collection' }" :aria-pressed="form.type === 'Collection'" @click="selectProjectType('Collection')">collection</button>
+                <button type="button" :class="{ active: form.type === 'Photographic' }" :aria-pressed="form.type === 'Photographic'" @click="selectProjectType('Photographic')">photographic</button>
                 <button type="button" :class="{ active: form.type === 'Artifact' }" :aria-pressed="form.type === 'Artifact'" @click="selectProjectType('Artifact')">artifact</button>
                 <button type="button" :class="{ active: form.type === 'Application' }" :aria-pressed="form.type === 'Application'" @click="selectProjectType('Application')">application</button>
               </div>
               <div class="project-view-setting">
-                <label v-if="form.type === 'Collection'">visitor presentation
-                  <select v-model="form.collection_view"><option>Slideshow</option><option>Vertical</option><option>Grid</option><option value="ContactSheet">contact sheet</option><option>Interspersed</option></select>
+                <label>primary presentation
+                  <select v-model="form.presentation_profile"><option v-for="profile in presentationOptions" :key="profile" :value="profile">{{ presentationLabel(profile) }}</option></select>
                 </label>
-                <label v-else-if="form.type === 'Document'">document presentation
+                <label v-if="form.type === 'Document'">document flow
                   <select v-model="form.reading_mode"><option>Paged</option><option>Continuous</option></select>
                 </label>
-                <label v-else-if="form.type === 'Artifact'">artifact subtype
+                <label v-if="form.type === 'Artifact'">artifact subtype
                   <select v-model="form.artifact_subtype" aria-label="Artifact subtype" @change="artifactSubtypeChange"><option value="image">image</option><option value="audio">audio</option><option value="file">file</option></select>
                 </label>
-                <template v-else-if="form.type === 'Application'">
+                <template v-if="form.type === 'Application'">
                   <span class="application-view-summary">Flowerpress presents the project record; the application launches on its Microgarden-hosted address.</span>
                 </template>
-                <small>Presentation is authored here. Visitors see the selected view without an alternate reading-mode control.</small>
+                <fieldset v-if="photographicProject" class="photographic-alternate-presentations"><legend>alternate views</legend><label v-for="profile in presentationOptions.filter((value) => value !== form.presentation_profile)" :key="`alternate-${profile}`"><input type="checkbox" :checked="form.alternate_presentations.includes(profile)" @change="toggleAlternatePresentation(profile)">{{ presentationLabel(profile) }}</label></fieldset>
+                <label v-if="photographicProject">grid columns<select v-model.number="form.photographic_grid_columns"><option :value="2">2</option><option :value="3">3</option><option :value="4">4</option></select></label>
+                <small v-if="photographicProject">The primary view defines the intended reading. Enabled alternates remain available as restrained visitor navigation. Spread grouping and optional prose are composed directly inside Images → Organize alongside sequence ordering.</small><small v-else>Presentation choices are constrained by project type.</small>
               </div>
             </section>
             <section v-if="form.type === 'Application'" class="project-setup-block application-binding-editor">
@@ -997,16 +1318,20 @@ async function restoreRevision(revision) {
             </section>
             <section class="project-setup-block project-setup-publication">
               <h3>publication</h3>
-              <label>publication state
-                <select v-model="form.status"><option v-for="status in PROJECT_STATUS_VALUES" :key="status" :value="status">{{ status }}</option></select>
+              <label>lifecycle
+                <select v-model="form.lifecycle"><option v-for="value in LIFECYCLE_VALUES" :key="value" :value="value">{{ value }}</option></select>
               </label>
-              <label v-if="form.status === 'Scheduled'">publish at<input v-model="form.publish_at" type="datetime-local" required></label>
-              <small>Unlisted projects remain available by direct URL. Archived projects are omitted from the primary archive.</small>
+              <label>visibility
+                <select v-model="form.visibility"><option v-for="value in VISIBILITY_VALUES" :key="value" :value="value">{{ value }}</option></select>
+              </label>
+              <label v-if="form.lifecycle === 'draft'">publish at<input v-model="form.publish_at" type="datetime-local"></label>
+              <label v-if="form.lifecycle === 'published'">unpublish at<input v-model="form.unpublish_at" type="datetime-local"></label>
+              <small>{{ publicationStatusLabel }} · public is listed, unlisted is direct-link only, and private is owner/review access only.</small>
               <div class="editor-actions project-action-stack publication-actions">
                 <button type="submit" :disabled="loading">{{ loading ? 'saving...' : (editing ? 'update project' : 'create project') }}</button>
-                <button type="button" :disabled="loading" @click="submit('Draft')">save as draft</button>
-                <button v-if="editing && wasPublished" type="button" :disabled="loading" @click="submit('Draft', true)">save working copy</button>
-                <button type="button" :disabled="loading" @click="previewOpen = true">preview</button>
+                <button type="button" :disabled="loading" @click="submit('draft')">save as draft</button>
+                <button v-if="editing && wasPublished" type="button" :disabled="loading" @click="submit('draft', true)">save working copy</button>
+                <button type="button" :disabled="loading" @click="openLivePreview">live preview</button>
                 <button v-if="editing" type="button" :disabled="loading" @click="duplicate">duplicate</button>
                 <button v-if="editing" type="button" class="danger-button" :disabled="loading" @click="removeProject">delete project</button>
               </div>
@@ -1029,7 +1354,7 @@ async function restoreRevision(revision) {
               <label><span>title</span><input v-model="form.title" placeholder="untitled"></label>
               <label><span>date</span><input v-model="form.date_year" placeholder="optional"></label>
             </div>
-            <div class="artifact-editor-placement"><label>group<input v-model="form.group" placeholder="optional sequence or section"></label><label>sort order<input v-model.number="form.sort_order" type="number" min="0" placeholder="0"></label></div>
+            <div class="artifact-editor-placement"><label>sort order<input v-model.number="form.sort_order" type="number" min="0" placeholder="0"></label></div>
             <label v-if="form.artifact_subtype === 'image' && totalImages === 2" class="artifact-layout-control">diptych layout<select v-model="form.artifact_layout"><option value="SideBySide">side by side</option><option value="Stacked">stacked</option></select></label>
             <p v-else-if="form.artifact_subtype === 'image' && totalImages === 3" class="artifact-layout-note">triptych layout · three vertical panels</p>
             <label v-if="form.artifact_subtype === 'image'" class="artifact-image-info-toggle"><input v-model="form.show_artifact_image_info" type="checkbox"><span><strong>show image information</strong><small>Titles and metadata stay available in the lightbox when omitted here.</small></span></label>
@@ -1038,12 +1363,12 @@ async function restoreRevision(revision) {
           <div v-else class="form-grid project-details-grid">
             <label>title *<input v-model="form.title" required></label>
             <label>date<input v-model="form.date_year" placeholder="optional"></label>
-            <label>group<input v-model="form.group" placeholder="optional sequence or section"></label>
+
             <label>sort order<input v-model.number="form.sort_order" type="number" min="0" placeholder="0"></label>
             <div class="span-two editor-field compact-description-editor"><span class="editor-field-label">description</span><MarkdownEditor v-model="form.description" :rows="3" aria-label="Project description" :internal-links="relationOptions" /><small>Optional. Displayed on the archive page when present.</small></div>
           </div>
-          <div v-if="editing && form.type === 'Collection' && existing.length" class="project-details-workstation">
-            <div><strong>contact sheet</strong><small>Preview and export saved collection images from the workstation.</small></div>
+          <div v-if="editing && form.type === 'Photographic' && (existing.length || photographContentCount)" class="project-details-workstation">
+            <div><strong>contact sheet</strong><small>Preview and export the saved photograph order from the workstation.</small></div>
             <button type="button" @click="contactSheetWorkstationOpen = true">workstation</button>
           </div>
         </EditorPanel>
@@ -1053,34 +1378,63 @@ async function restoreRevision(revision) {
           <div v-show="!collapsed.content || distractionFree" class="editor-panel-body"><div class="editor-field"><span class="editor-field-label">content</span><MarkdownEditor ref="projectEditorRef" v-model="form.text" :rows="distractionFree ? 38 : 24" aria-label="Project text" :internal-links="relationOptions" :allow-page-break="form.type === 'Document'" allow-image-insert @insert-image="projectImagePickerOpen = true" /></div></div>
         </section>
 
+        <EditorPanel v-if="form.type !== 'Artifact'" class="editor-panel--wide project-contents-panel" number="04" title="authored resources" description="Compose the canonical Photograph resources that constitute this project. Supporting images remain media until authored." :collapsed="collapsed.contents" collapse-label="authored resources" @toggle="toggleSection('contents')">
+          <div class="project-contents-summary">
+            <div><strong>{{ projectContents.length }} authored Photograph{{ projectContents.length === 1 ? '' : 's' }}</strong><small v-if="photographContentCount">These resources preserve canonical Photograph identity while Images → Organize controls their order and spread composition.</small><small v-else>Images are authored as Photographs by default when the Project is saved.</small></div>
+            <button type="button" @click="contentPickerOpen = !contentPickerOpen">{{ contentPickerOpen ? 'close photograph picker' : 'add photograph' }}</button>
+          </div>
+          <div v-if="projectContents.length" class="project-content-list">
+            <article v-for="(item, index) in projectContents" :key="item.resource_id" class="project-content-row">
+              <img :src="projectContentPreview(item)" :alt="item.alt_text || item.title || 'Project content preview'">
+              <div class="project-content-copy"><strong>{{ String(index + 1).padStart(2, '0') }} · {{ item.title || 'untitled' }}</strong><small>{{ item.kind }} · canonical resource</small><small v-if="item.caption">{{ item.caption }}</small>
+              </div>
+              <div class="project-content-actions"><button type="button" :disabled="index === 0" aria-label="Move content up" @click="moveProjectContent(index, -1)">↑</button><button type="button" :disabled="index === projectContents.length - 1" aria-label="Move content down" @click="moveProjectContent(index, 1)">↓</button><button type="button" @click="removeProjectContent(index)">remove</button></div>
+            </article>
+          </div>
+          <div v-if="contentPickerOpen" class="project-content-picker">
+            <div v-if="resourceCollections.length" class="project-content-collection-picker">
+              <label>add from collection<select v-model="contentCollectionID"><option value="">select working set</option><option v-for="item in resourceCollections" :key="item.collection.id" :value="item.collection.id">{{ item.collection.title }} [{{ item.members.length }}]</option></select></label>
+              <button type="button" :disabled="!collectionContentCandidates.length" @click="addCollectionContents">add available members</button>
+              <small v-if="selectedContentCollection">{{ collectionContentCandidates.length }} Photograph{{ collectionContentCandidates.length === 1 ? '' : 's' }} available from this Collection.</small>
+            </div>
+            <article v-for="item in contentCandidates" :key="item.resource_id">
+              <img :src="projectContentPreview(item)" :alt="item.alt_text || item.title || 'Resource preview'">
+              <div><strong>{{ item.title || 'untitled' }}</strong><small>{{ item.kind }}</small></div>
+              <button type="button" @click="addProjectContent(item)">add</button>
+            </article>
+            <p v-if="!contentCandidates.length">No additional Photograph resources are available. Author an image below or promote one from the Media Library.</p>
+          </div>
+          <p class="project-contents-note"><strong>Supporting media remains separate.</strong> Images below can illustrate a project without becoming authored works. Artifacts and Collections are managed under Connections rather than as constitutive contents.</p>
+        </EditorPanel>
+
         <EditorPanel v-if="form.type !== 'Artifact' || form.artifact_subtype === 'image'" class="editor-panel--wide image-editor-panel" number="05" title="images" :description="form.type === 'Artifact' ? 'Attach up to three images for a single, diptych, or triptych study.' : 'Order images, edit metadata and focal points, reuse media, and select the project thumbnail.'" :collapsed="collapsed.images" @toggle="toggleSection('images')">
 
           <section v-if="totalImages" class="image-fieldset current-images-section">
-            <header class="current-images-header"><strong>current images</strong><div><button type="button" @click="imageOrganizerOpen = true">organize</button><button type="button" class="section-collapse-arrow" :aria-expanded="!currentImagesCollapsed" :aria-label="currentImagesCollapsed ? 'expand current images' : 'collapse current images'" @click="currentImagesCollapsed = !currentImagesCollapsed">{{ currentImagesCollapsed ? '▸' : '▾' }}</button></div></header>
+            <header class="current-images-header"><strong>current images</strong><div><button type="button" @click="imageOrganizerOpen = true">organize images</button><button type="button" class="section-collapse-arrow" :aria-expanded="!currentImagesCollapsed" :aria-label="currentImagesCollapsed ? 'expand current images' : 'collapse current images'" @click="currentImagesCollapsed = !currentImagesCollapsed">{{ currentImagesCollapsed ? '▸' : '▾' }}</button></div></header>
             <div v-show="!currentImagesCollapsed" class="current-images-body">
               <div v-if="existing.length" class="image-manager image-manager--vertical">
                 <article v-for="(image, index) in existing" :key="image.id || `${image.url}-${index}`" :class="{ removed: !image.keep }">
-                  <div>
-                    <button type="button" class="thumbnail-button image-manager-preview focal-preview" :disabled="!image.keep" @click="openLightbox(keptExisting.map(toLightboxItem), keptExisting.findIndex((item) => item.url === image.url), form.title)"><img :src="image.url" :alt="image.alt_text || image.title || `${form.title} existing image ${index + 1}`" :style="{ objectPosition: `${image.focal_x}% ${image.focal_y}%` }"></button>
-                    <button type="button" class="focal-picker" :disabled="!image.keep" @click="setFocal($event, image)"><img :src="image.url" alt=""><i :style="{ left: `${image.focal_x}%`, top: `${image.focal_y}%` }"></i></button><small>focal {{ image.focal_x }} / {{ image.focal_y }}</small>
+                  <div class="image-visual-tools">
+                    <button type="button" class="focal-image-stage" :disabled="!image.keep" :style="{ aspectRatio: image.width && image.height ? `${image.width} / ${image.height}` : undefined }" title="Click the photograph to set its focal point" @click="setFocal($event, image)"><img :src="image.url" :alt="image.alt_text || image.title || `${form.title} existing image ${index + 1}`"><i :style="{ left: `${image.focal_x}%`, top: `${image.focal_y}%` }"></i></button>
+                    <div class="image-quick-tools"><button type="button" :disabled="!image.keep" @click="openLightbox(keptExisting.map(toLightboxItem), keptExisting.findIndex((item) => item.id === image.id), form.title)">view full</button><button type="button" :disabled="!image.keep" @click="centerFocal(image)">center focal</button><button type="button" :disabled="!image.keep || !image.title" @click="titleToAlt(image)">title → alt</button><small>focal {{ image.focal_x }} / {{ image.focal_y }}</small></div>
                   </div>
-                  <div class="image-manager-fields"><label>image title<input v-model="image.title" :disabled="!image.keep" placeholder="optional"></label><div class="image-meta-row"><label>image date<input v-model="image.date" :disabled="!image.keep" placeholder="optional"></label><label class="thumbnail-radio"><input v-model="thumbnailChoice" type="radio" :value="`existing:${image.id}`" :disabled="!image.keep">use as thumbnail</label></div><label>alt text<input v-model="image.alt_text" :disabled="!image.keep" placeholder="describe the visible image"></label><label>image description<textarea v-model="image.description" :disabled="!image.keep" rows="3" placeholder="shown in the lightbox"></textarea></label><small>{{ image.processing_status }}<template v-if="image.width"> · {{ image.width }}×{{ image.height }}</template></small></div>
+                  <div class="image-manager-fields"><label>image title<input v-model="image.title" :disabled="!image.keep" placeholder="optional"></label><div class="image-meta-row"><label>image date<input v-model="image.date" :disabled="!image.keep" placeholder="optional"></label><label class="thumbnail-radio"><input v-model="thumbnailChoice" type="radio" :value="`existing:${image.id}`" :disabled="!image.keep">use as thumbnail</label></div><label>alt text<input v-model="image.alt_text" :disabled="!image.keep" placeholder="describe the visible image"></label><label>image description<textarea v-model="image.description" :disabled="!image.keep" rows="3" placeholder="shown in the lightbox"></textarea></label><label v-if="imageAuthoredInProject(image)" class="image-author-toggle authored"><input type="checkbox" checked disabled><span><strong>authored Photograph included</strong><small>This image already participates as a canonical authored resource. Remove it from Authored Resources above to detach it from this Project.</small></span></label><label v-else class="image-author-toggle"><input v-model="image.author_as_photograph" type="checkbox" :disabled="!image.keep"><span><strong>{{ existingPhotographForImage(image) ? 'add existing Photograph to authored resources' : 'author as Photograph' }}</strong><small>On save, preserve this image as Media, create/reuse its Photograph identity, and add it to Authored Resources.</small></span></label><small>{{ image.processing_status }}<template v-if="image.width"> · {{ image.width }}×{{ image.height }}</template></small></div>
                   <div class="image-manager-actions"><button type="button" @click="toggleExisting(image)">{{ image.keep ? 'remove' : 'keep' }}</button></div>
                 </article>
               </div>
 
               <fieldset v-if="libraryImages.length" class="image-subgroup"><legend>reused media</legend><div class="image-manager image-manager--vertical">
                 <article v-for="(image, index) in libraryImages" :key="image.localID">
-                  <div><button type="button" class="thumbnail-button image-manager-preview" @click="openLightbox([toLightboxItem(image)], 0, form.title)"><img :src="image.url" :alt="image.alt_text || image.title"></button><button type="button" class="focal-picker" @click="setFocal($event, image)"><img :src="image.url" alt=""><i :style="{ left: `${image.focal_x}%`, top: `${image.focal_y}%` }"></i></button></div>
-                  <div class="image-manager-fields"><label>image title<input v-model="image.title" placeholder="optional"></label><div class="image-meta-row"><label>image date<input v-model="image.date" placeholder="optional"></label><label class="thumbnail-radio"><input v-model="thumbnailChoice" type="radio" :value="`library:${image.localID}`">use as thumbnail</label></div><label>alt text<input v-model="image.alt_text" placeholder="describe the visible image"></label><label>image description<textarea v-model="image.description" rows="3" placeholder="shown in the lightbox"></textarea></label></div>
+                  <div class="image-visual-tools"><button type="button" class="focal-image-stage" :style="{ aspectRatio: image.width && image.height ? `${image.width} / ${image.height}` : undefined }" title="Click the photograph to set its focal point" @click="setFocal($event, image)"><img :src="image.url" :alt="image.alt_text || image.title"><i :style="{ left: `${image.focal_x}%`, top: `${image.focal_y}%` }"></i></button><div class="image-quick-tools"><button type="button" @click="openLightbox([toLightboxItem(image)], 0, form.title)">view full</button><button type="button" @click="centerFocal(image)">center focal</button><button type="button" :disabled="!image.title" @click="titleToAlt(image)">title → alt</button><small>focal {{ image.focal_x }} / {{ image.focal_y }}</small></div></div>
+                  <div class="image-manager-fields"><label>image title<input v-model="image.title" placeholder="optional"></label><div class="image-meta-row"><label>image date<input v-model="image.date" placeholder="optional"></label><label class="thumbnail-radio"><input v-model="thumbnailChoice" type="radio" :value="`library:${image.localID}`">use as thumbnail</label></div><label>alt text<input v-model="image.alt_text" placeholder="describe the visible image"></label><label>image description<textarea v-model="image.description" rows="3" placeholder="shown in the lightbox"></textarea></label><label v-if="imageAuthoredInProject(image)" class="image-author-toggle authored"><input type="checkbox" checked disabled><span><strong>authored Photograph included</strong><small>Remove it from Authored Resources above to detach it from this Project.</small></span></label><label v-else class="image-author-toggle"><input v-model="image.author_as_photograph" type="checkbox"><span><strong>{{ existingPhotographForImage(image) ? 'add existing Photograph to authored resources' : 'author as Photograph' }}</strong><small>On save, create/reuse the canonical Photograph and include it in Authored Resources.</small></span></label></div>
                   <div class="image-manager-actions"><button type="button" @click="removeLibrary(index)">remove</button></div>
                 </article>
               </div></fieldset>
 
               <fieldset v-if="newImages.length" class="image-subgroup"><legend>new uploads</legend><div class="image-manager image-manager--vertical new-image-manager">
                 <article v-for="(image, index) in newImages" :key="image.localID">
-                  <div><button type="button" class="thumbnail-button image-manager-preview" @click="openLightbox([toLightboxItem({ ...image, url: image.preview })], 0, form.title)"><img :src="image.preview" :alt="image.alt_text || image.title || `New upload ${image.file.name}`"></button><button type="button" class="focal-picker" @click="setFocal($event, image)"><img :src="image.preview" alt=""><i :style="{ left: `${image.focal_x}%`, top: `${image.focal_y}%` }"></i></button></div>
-                  <div class="image-manager-fields"><small>{{ image.file.name }}</small><label>image title<input v-model="image.title" placeholder="optional"></label><div class="image-meta-row"><label>image date<input v-model="image.date" placeholder="optional"></label><label class="thumbnail-radio"><input v-model="thumbnailChoice" type="radio" :value="`new:${image.localID}`">use as thumbnail</label></div><label>alt text<input v-model="image.alt_text" placeholder="describe the visible image"></label><label>image description<textarea v-model="image.description" rows="3" placeholder="shown in the lightbox"></textarea></label><progress v-if="loading" max="100" :value="fileProgress(index)"></progress></div>
+                  <div class="image-visual-tools"><button type="button" class="focal-image-stage" :style="{ aspectRatio: image.width && image.height ? `${image.width} / ${image.height}` : undefined }" title="Click the photograph to set its focal point" @click="setFocal($event, image)"><img :src="image.preview" :alt="image.alt_text || image.title || `New upload ${image.file.name}`"><i :style="{ left: `${image.focal_x}%`, top: `${image.focal_y}%` }"></i></button><div class="image-quick-tools"><button type="button" @click="openLightbox([toLightboxItem({ ...image, url: image.preview })], 0, form.title)">view full</button><button type="button" @click="centerFocal(image)">center focal</button><button type="button" @click="filenameToTitle(image)">filename → title</button><button type="button" :disabled="!image.title" @click="titleToAlt(image)">title → alt</button><small>focal {{ image.focal_x }} / {{ image.focal_y }}</small></div></div>
+                  <div class="image-manager-fields"><small>{{ image.file.name }}</small><label>image title<input v-model="image.title" placeholder="optional"></label><div class="image-meta-row"><label>image date<input v-model="image.date" placeholder="optional"></label><label class="thumbnail-radio"><input v-model="thumbnailChoice" type="radio" :value="`new:${image.localID}`">use as thumbnail</label></div><label>alt text<input v-model="image.alt_text" placeholder="describe the visible image"></label><label>image description<textarea v-model="image.description" rows="3" placeholder="shown in the lightbox"></textarea></label><label class="image-author-toggle"><input v-model="image.author_as_photograph" type="checkbox"><span><strong>author as Photograph</strong><small>The uploaded image will remain supporting Media and gain a canonical Photograph resource on save.</small></span></label><progress v-if="loading" max="100" :value="fileProgress(index)"></progress></div>
                   <div class="image-manager-actions"><button type="button" @click="removeNew(index)">remove</button></div>
                 </article>
               </div></fieldset>
@@ -1088,7 +1442,7 @@ async function restoreRevision(revision) {
           </section>
 
           <div class="image-source-actions">
-            <label class="image-upload-control" :class="{ disabled: form.type === 'Artifact' && artifactHasAsset }">add image files<input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple :disabled="form.type === 'Artifact' && artifactHasAsset" @change="selectImages"><small>{{ form.type === 'Artifact' ? (artifactHasAsset ? 'Remove the attached file to create an image artifact.' : 'Up to three images.') : 'No collection image-count limit is applied.' }}</small></label>
+            <label class="image-upload-control" :class="{ disabled: form.type === 'Artifact' && artifactHasAsset }">add image files<input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple :disabled="form.type === 'Artifact' && artifactHasAsset" @change="selectImages"><small>{{ form.type === 'Artifact' ? (artifactHasAsset ? 'Remove the attached file to create an image artifact.' : 'Up to three images.') : 'Images are authored as Photograph resources by default and remain reusable Media.' }}</small></label>
             <label class="image-upload-control" :class="{ disabled: form.type === 'Artifact' && artifactHasAsset }">add image folder<input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple webkitdirectory directory :disabled="form.type === 'Artifact' && artifactHasAsset" @change="selectImages"><small>{{ form.type === 'Artifact' ? 'Up to three images; folder structure is flattened.' : 'Folder structure is flattened and filename order is preserved.' }}</small></label>
             <button type="button" :disabled="form.type === 'Artifact' && artifactHasAsset" @click="mediaOpen = !mediaOpen">{{ mediaOpen ? 'close media library' : 'reuse from media library' }}</button>
           </div>
@@ -1142,11 +1496,23 @@ async function restoreRevision(revision) {
           </div>
         </EditorPanel>
 
+        <EditorPanel class="editor-panel--wide discovery-resource-panel" number="07" title="discovery / sharing" description="Optional overrides for search results, canonical identity, and link previews. Blank fields inherit Flowerpress defaults." :collapsed="collapsed.discovery" collapse-label="discovery and sharing" @toggle="toggleSection('discovery')">
+          <div class="form-grid">
+            <label>search title<input v-model="form.discovery_title" maxlength="180" :placeholder="form.title || 'inherits project title'"></label>
+            <label>indexing<select v-model="form.discovery_indexing"><option value="inherit">inherit publication state</option><option value="index">index public publication</option><option value="noindex">noindex</option></select><small>Unlisted, private, draft, and password-gated resources remain noindex regardless.</small></label>
+            <label class="span-two">search description<textarea v-model="form.discovery_description" rows="3" maxlength="1000" :placeholder="form.description || 'inherits project description'"></textarea></label>
+            <label class="span-two">canonical URL<input v-model="form.discovery_canonical_url" placeholder="blank = current Flowerpress URL"></label>
+            <label>share title<input v-model="form.discovery_social_title" maxlength="180" placeholder="blank = search/project title"></label>
+            <label>share image URL<input v-model="form.discovery_social_image_url" placeholder="blank = project thumbnail"></label>
+            <label class="span-two">share description<textarea v-model="form.discovery_social_description" rows="3" maxlength="1000" placeholder="blank = search/project description"></textarea></label>
+          </div>
+        </EditorPanel>
+
         <ReviewLinksPanel
           v-if="editing"
           class="editor-panel--wide"
           :api-base="projectAPIBase"
-          number="07"
+          number="08"
           description="Create revocable, optionally expiring access to drafts or other non-public project states."
           :collapsed="collapsed.reviewLinks"
           @toggle="toggleSection('reviewLinks')"
@@ -1158,21 +1524,42 @@ async function restoreRevision(revision) {
           class="editor-panel--wide"
           :form="form"
           :options="relationOptions"
-          number="08"
-          description="Connect this project to a sequence, parent, or related resources."
+          number="09"
+          title="connections"
+          description="Associate this project with sequences, related work, Artifacts, and owner-side Collections without making them constitutive contents."
           :collapsed="collapsed.relationships"
-          noun="project"
+          noun="resource"
+          option-types
           :related-size="5"
+          :related-exclude-types="['Artifact']"
           show-backlinks-toggle
           @toggle="toggleSection('relationships')"
-        />
+        >
+          <section class="project-connections-artifacts">
+            <header><div><strong>artifacts</strong><small>Artifact resources accompany, document, or otherwise connect to this Project; they do not become authored contents.</small></div></header>
+            <div v-if="artifactConnectionOptions.length" class="project-artifact-connection-grid">
+              <button v-for="artifact in artifactConnectionOptions" :key="`connection-artifact-${artifact.id}`" type="button" :class="{ active: artifactConnectionIDs.has(String(artifact.id)) }" @click="toggleArtifactConnection(artifact)"><span><strong>{{ artifact.title || 'untitled artifact' }}</strong><small>{{ artifact.artifact_subtype || 'artifact' }}<template v-if="artifact.date_year"> · {{ artifact.date_year }}</template></small></span><em>{{ artifactConnectionIDs.has(String(artifact.id)) ? 'connected' : 'connect' }}</em></button>
+            </div>
+            <p v-else>No Artifact resources exist yet.</p>
+          </section>
+          <section class="project-connections-collections">
+            <header><div><strong>collections</strong><small>Associative working sets only. Collection membership does not alter project authorship or presentation.</small></div><a href="/account/collections" @click="routeClick($event, '/account/collections')">manage collections →</a></header>
+            <div v-if="resourceCollections.length" class="project-collection-membership-grid">
+              <button v-for="item in resourceCollections" :key="`connection-collection-${item.collection.id}`" type="button" :class="{ active: projectCollectionMemberships.has(Number(item.collection.id)) }" @click="toggleProjectCollection(item)">
+                <span><strong>{{ item.collection.title }}</strong><small>{{ item.collection.purpose || 'general' }} · {{ item.members.length }} resource{{ item.members.length === 1 ? '' : 's' }}</small></span><em>{{ projectCollectionMemberships.has(Number(item.collection.id)) ? 'member' : 'add' }}</em>
+              </button>
+            </div>
+            <p v-else>No resource Collections exist yet.</p>
+            <small v-if="!editing">Save this project once before assigning it to Collections.</small>
+          </section>
+        </RelationshipsPanel>
 
         <RevisionHistoryPanel
           v-if="editing"
           class="editor-panel--wide"
           :revisions="revisions"
           :changes="revisionChanges"
-          number="09"
+          number="10"
           description="Each saved update preserves the previous project state."
           mode="button"
           :open="revisionsOpen"
@@ -1212,17 +1599,11 @@ async function restoreRevision(revision) {
     </section>
   </div>
 
-  <ImageOrganizer v-if="imageOrganizerOpen" :images="organizerImages" :selected-ids="organizerImages.map((image) => image.id)" :project-title="form.title" @apply="applyImageOrganization" @close="imageOrganizerOpen = false" />
-  <ContactSheetWorkstation v-if="contactSheetWorkstationOpen && editing && form.type === 'Collection'" :project-slug="editSlug" :project-title="form.title" :project-images="keptExisting.map(toLightboxItem)" :selected-image-ids="selectedExistingImages" @close="contactSheetWorkstationOpen = false" />
-
-  <PreviewDialog :open="sequencePreviewOpen" :label="`Sequence preview — ${form.title || 'untitled project'}`" @close="sequencePreviewOpen = false">
-    <section class="sequence-preview-workspace">
-      <figure v-for="(image, index) in previewImages" :key="image.id || image.localID || image.url"><span>{{ String(index + 1).padStart(2, '0') }}</span><img :src="image.url" :alt="image.alt_text || image.title || `Image ${index + 1}`"><figcaption><strong>{{ image.title || 'untitled' }}</strong><i v-if="image.date">{{ image.date }}</i></figcaption></figure>
-    </section>
-  </PreviewDialog>
+  <ImageOrganizer v-if="imageOrganizerOpen" :images="organizerImages" :selected-ids="organizerImages.map((image) => image.id)" :project-title="form.title" :thumbnail-token="thumbnailChoice" :photographic="photographicProject" allow-compositions @apply="applyImageOrganization" @close="imageOrganizerOpen = false" />
+  <ContactSheetWorkstation v-if="contactSheetWorkstationOpen && editing && form.type === 'Photographic'" :project-slug="editSlug" :project-title="form.title" :project-images="authoredPhotographPreviewImages.length ? authoredPhotographPreviewImages : keptExisting.map(toLightboxItem)" :selected-image-ids="selectedExistingImages" @close="contactSheetWorkstationOpen = false" />
 
   <PreviewDialog :open="previewOpen" :label="`Preview ${form.title || 'project'}`" @close="previewOpen = false">
-    <template #header><span>{{ projectPath }}</span><span>{{ form.status }}</span></template>
+    <template #header><span>{{ projectPath }}</span><span>{{ publicationStatusLabel }}</span></template>
     <article class="project-form-preview">
       <header class="reading-header"><u>{{ form.title || 'untitled project' }}</u><span class="project-type-mark" :class="`project-type-mark--${form.type.toLowerCase()}`">{{ form.type }}</span><i v-if="form.date_year">{{ form.date_year }}</i></header>
       <section v-if="form.type === 'Artifact'" class="artifact-reading artifact-preview-reading">
@@ -1240,7 +1621,6 @@ async function restoreRevision(revision) {
           <figure v-else v-for="(image, index) in previewImages.slice(0, 3)" :key="`${image.url}-${index}`" class="artifact-study-image"><button type="button" @click="openLightbox(previewImages, index, form.title)"><img :src="image.poster_url || image.url" :alt="image.alt_text || image.title || `Image ${index + 1}`"></button><figcaption v-if="form.show_artifact_image_info && (image.title || image.date || image.description)"><strong v-if="image.title">{{ image.title }}</strong><i v-if="image.date">{{ image.date }}</i><p v-if="image.description">{{ image.description }}</p></figcaption></figure>
           <span v-if="!previewImages.length && !previewArtifactAsset" class="artifact-media-placeholder">media</span>
         </div>
-        <div v-if="form.description.trim()" class="artifact-description-box"><span class="artifact-description-heading">description</span><div class="markdown-body" v-html="renderMarkdown(form.description)"></div></div>
         <a v-if="previewArtifactAsset?.download_url" class="artifact-download-link" :href="previewArtifactAsset.download_url">download link</a>
       </section>
       <section v-else-if="form.type === 'Application'" class="application-project application-project--preview">
@@ -1248,7 +1628,6 @@ async function restoreRevision(revision) {
           <img :src="previewThumbnail?.poster_url || previewThumbnail?.url || DEFAULT_IMAGE_URL" :alt="previewThumbnail?.alt_text || form.title || 'Application preview'">
           <div class="application-launch-panel">
             <span class="application-runtime-state" :data-state="form.application_status">{{ form.application_status }}</span>
-            <p v-if="form.description">{{ form.description }}</p>
             <a v-if="applicationPreviewURL" class="application-launch-button" :href="applicationPreviewURL" target="_blank" rel="noopener noreferrer">launch application ↗</a>
             <span v-else class="application-launch-button is-disabled">application URL not set</span>
           </div>
@@ -1260,8 +1639,8 @@ async function restoreRevision(revision) {
           <img v-if="previewThumbnail" class="preview-cover-float" :src="previewThumbnail.poster_url || previewThumbnail.url" :alt="previewThumbnail.alt_text || previewThumbnail.title || form.title" :style="{ objectPosition: `${previewThumbnail.focal_x || 50}% ${previewThumbnail.focal_y || 50}%` }">
           <div class="markdown-body" v-html="renderMarkdown(form.text, { images: previewImages })"></div>
         </div>
-        <section v-if="form.type === 'Collection' && previewImages.length" class="preview-gallery">
-          <figure v-for="(image, index) in previewImages" :key="`${image.url}-${index}`"><img :src="image.poster_url || image.url" :alt="image.alt_text || image.title || `Image ${index + 1}`"><figcaption><strong v-if="image.title">{{ image.title }}</strong><i v-if="image.date">{{ image.date }}</i><p v-if="image.description">{{ image.description }}</p></figcaption></figure>
+        <section v-if="form.type === 'Photographic' && photographicPreviewImages.length" class="preview-gallery">
+          <figure v-for="(image, index) in photographicPreviewImages" :key="`${image.url}-${index}`"><img :src="image.poster_url || image.url" :alt="image.alt_text || image.title || `Image ${index + 1}`"><figcaption><strong v-if="image.title">{{ image.title }}</strong><i v-if="image.date">{{ image.date }}</i><p v-if="image.description">{{ image.description }}</p></figcaption></figure>
         </section>
       </template>
     </article>

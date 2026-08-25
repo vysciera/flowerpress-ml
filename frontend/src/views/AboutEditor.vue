@@ -11,7 +11,7 @@ import { navigate, navigationGuard, routeClick } from '../state/router.js'
 
 const loading = ref(true)
 const saving = ref(false)
-const form = reactive({ text: '', links: [], image: null, imageURL: '', imageTitle: '', imageDate: '', imageDescription: '', imageAltText: '', imageSize: 'large', removeImage: false, usingUserPhoto: false, userPhotoURL: '' })
+const form = reactive({ text: '', visibility: 'public', links: [], image: null, imageURL: '', imageTitle: '', imageDate: '', imageDescription: '', imageAltText: '', imageSize: 'large', removeImage: false, usingUserPhoto: false, userPhotoURL: '' })
 const error = ref('')
 const message = ref('')
 const dirty = ref(false)
@@ -27,6 +27,7 @@ async function load() {
   try {
     const [data, revisionData, projectData] = await Promise.all([api('/api/admin/about'), api('/api/admin/about/revisions'), api('/api/projects?admin=1&limit=100')])
     form.text = data.about.draft_text || data.about.text || ''
+    form.visibility = data.about.draft_visibility || data.about.visibility || 'public'
     form.links = (data.about.draft_links?.length ? data.about.draft_links : data.about.contact_links) || []
     form.imageURL = data.draft_image_url || data.public.image_url || ''
     form.usingUserPhoto = Boolean(data.using_user_photo)
@@ -45,6 +46,7 @@ async function load() {
       const restore = await askConfirm({ title: 'Restore autosaved About changes?', message: `Unsaved text and links from ${new Date(stored.saved_at).toLocaleString()} are available.`, confirmLabel: 'restore autosave' })
       if (restore) {
         form.text = stored.text || ''
+        form.visibility = stored.visibility || form.visibility || 'public'
         form.links = stored.links || []
         form.removeImage = Boolean(stored.removeImage)
         form.imageTitle = stored.imageTitle || ''
@@ -64,7 +66,7 @@ async function load() {
 function autosave() {
   if (!dirty.value) return
   const payload = {
-    saved_at: new Date().toISOString(), text: form.text, links: form.links, removeImage: form.removeImage,
+    saved_at: new Date().toISOString(), text: form.text, visibility: form.visibility, links: form.links, removeImage: form.removeImage,
     imageTitle: form.imageTitle, imageDate: form.imageDate, imageDescription: form.imageDescription, imageAltText: form.imageAltText, imageSize: form.imageSize,
   }
   localStorage.setItem(autosaveKey, JSON.stringify(payload))
@@ -118,6 +120,7 @@ async function save(action) {
   message.value = ''
   const body = new FormData()
   body.append('text', form.text)
+  body.append('visibility', form.visibility)
   body.append('contact_links', JSON.stringify(form.links))
   body.append('action', action)
   body.append('remove_image', form.removeImage ? '1' : '0')
@@ -128,8 +131,9 @@ async function save(action) {
   body.append('image_display_size', form.imageSize)
   if (form.image) body.append('image', form.image)
   try {
-    const data = await apiUpload('/api/admin/about', { method: 'PUT', body })
+    const data = await apiUpload('/api/admin/about', { method: 'PUT', body, successMessage: action === 'publish' ? 'about page published' : 'draft saved' })
     form.image = null
+    form.visibility = data.about.draft_visibility || data.about.visibility || form.visibility || 'public'
     form.removeImage = false
     form.imageURL = data.draft_image_url || data.public.image_url || ''
     form.usingUserPhoto = Boolean(data.using_user_photo)
@@ -156,6 +160,7 @@ function aboutRevisionChanges(revision) {
   const snapshotLinks = JSON.stringify((snapshot.draft_links?.length ? snapshot.draft_links : snapshot.contact_links) || [])
   const changes = []
   if ((snapshot.draft_text || snapshot.text || '') !== form.text) changes.push('text')
+  if ((snapshot.draft_visibility || snapshot.visibility || 'public') !== form.visibility) changes.push('visibility')
   if (snapshotLinks !== currentLinks) changes.push('contact links')
   const snapshotImage = snapshot.draft_image_path || snapshot.image_path || ''
   if ((snapshotImage ? `/uploads/${snapshotImage}` : '') !== (form.imageURL.startsWith('blob:') ? '__local_upload__' : form.imageURL || '')) changes.push('image')
@@ -201,7 +206,7 @@ async function restoreRevision(revision) {
         </div>
       </section>
       <section><h2>3. contact links</h2><div v-for="(link, index) in form.links" :key="index" class="contact-editor"><input v-model="link.label" aria-label="Link label"><input v-model="link.url" aria-label="Link URL"><label><input v-model="link.new_tab" type="checkbox">new tab</label><button type="button" :disabled="index === 0" @click="move(index, -1)">↑</button><button type="button" :disabled="index === form.links.length - 1" @click="move(index, 1)">↓</button><button type="button" @click="form.links.splice(index, 1)">X</button></div><button type="button" @click="addLink">add link</button></section>
-      <section><h2>4. publishing / actions</h2><div class="editor-actions"><button type="button" :disabled="saving" @click="save('draft')">{{ saving ? 'saving...' : 'save draft' }}</button><button type="button" :disabled="saving" @click="save('publish')">publish</button><button type="button" :disabled="saving" @click="previewOpen = true">preview</button></div></section>
+      <section><h2>4. visibility / publishing</h2><div class="form-grid"><label>visibility<select v-model="form.visibility"><option value="public">public — shown in navigation and discovery</option><option value="unlisted">unlisted — direct URL only, excluded from navigation/discovery</option><option value="private">private — owner only</option></select></label></div><div class="editor-actions"><button type="button" :disabled="saving" @click="save('draft')">{{ saving ? 'saving...' : 'save draft' }}</button><button type="button" :disabled="saving" @click="save('publish')">publish</button><button type="button" :disabled="saving" @click="previewOpen = true">preview</button></div></section>
       <section><h2>5. revision history</h2><button type="button" @click="revisionsOpen = !revisionsOpen">{{ revisionsOpen ? 'hide revisions' : `show revisions (${revisions.length})` }}</button><div v-if="revisionsOpen" class="revision-list"><article v-for="revision in revisions" :key="revision.id"><div><strong>{{ revision.label }}</strong><small>{{ new Date(revision.created_at).toLocaleString() }}</small><small>differs in: {{ aboutRevisionChanges(revision).join(', ') || 'no current fields' }}</small></div><button type="button" @click="restoreRevision(revision)">restore</button></article><p v-if="!revisions.length">No saved revisions yet.</p></div></section>
     </template>
   </section>

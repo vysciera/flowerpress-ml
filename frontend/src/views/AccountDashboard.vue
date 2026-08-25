@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api, apiUpload } from '../lib/api.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
+import { projectPublicationLabel } from '../lib/resources.js'
 import { askConfirm } from '../state/confirm.js'
 import { navigate, query, routeClick } from '../state/router.js'
 import { setUser } from '../state/session.js'
@@ -73,7 +74,7 @@ function recentEditedDate(value) {
 
 <template>
   <section class="account-dashboard">
-    
+
     <template v-if="data">
       <header class="account-dashboard-header">
         <div><h1>account/</h1><p>{{ data.user.username }}</p></div>
@@ -86,40 +87,40 @@ function recentEditedDate(value) {
         <section class="dashboard-panel dashboard-panel--actions">
           <header><span>01</span><div><h2>site administration</h2><p>Create work and manage published content.</p></div></header>
           <nav class="dashboard-action-list dashboard-action-list--administration">
-            <a href="/account/projects" @click="routeClick($event, '/account/projects')"><strong>manage projects</strong><span>review documents, collections, artifacts, and applications, publication state, routes, and edit controls</span></a>
-            <a href="/projects/new" @click="routeClick($event, '/projects/new')"><strong>new project</strong><span>create a document, collection, artifact, or application</span></a>
+            <a href="/account/projects" @click="routeClick($event, '/account/projects')"><strong>manage projects</strong><span>review documents, photographic projects, artifacts, and applications, publication state, routes, and edit controls</span></a>
+            <a href="/projects/new" @click="routeClick($event, '/projects/new')"><strong>new project</strong><span>create a document, photographic project, artifact, or application</span></a>
             <a href="/account/articles" @click="routeClick($event, '/account/articles')"><strong>manage articles</strong><span>review writing, publication state, routes, and edit controls</span></a>
             <a href="/articles/new" @click="routeClick($event, '/articles/new')"><strong>new article</strong><span>create a new writing entry</span></a>
             <a href="/account/exhibitions" @click="routeClick($event, '/account/exhibitions')"><strong>manage exhibitions</strong><span>arrange projects, articles, and individual photographs</span></a>
             <a href="/account/exhibitions?new=1" @click="routeClick($event, '/account/exhibitions?new=1')"><strong>new exhibition</strong><span>create a new exhibition sequence</span></a>
+            <a href="/account/collections" @click="routeClick($event, '/account/collections')"><strong>manage collections</strong><span>build internal working sets without changing project authorship or publication</span></a>
             <a href="/account/about" @click="routeClick($event, '/account/about')"><strong>about page</strong><span>edit copy, image, display size, and contact links</span></a>
             <a href="/account/media" @click="routeClick($event, '/account/media')"><strong>media library</strong><span>reuse images and inspect processing status</span></a>
-            <a href="/account/site" @click="routeClick($event, '/account/site')"><strong>featured archive</strong><span>curate the project archive landing arrangement</span></a>
-            <a href="/account/health" @click="routeClick($event, '/account/health')"><strong>archive operations</strong><span>backups, export / restore, health checks, deployment state, and audit log</span></a>
+            <a href="/account/health" @click="routeClick($event, '/account/health')"><strong>archive operations</strong><span>backups, export / restore, site identity and discovery, health checks, deployment state, and audit log</span></a>
             <a href="/account/bulk" @click="routeClick($event, '/account/bulk')"><strong>bulk editing</strong><span>update projects and media in bounded batches</span></a>
             <a href="/account/settings" @click="routeClick($event, '/account/settings')"><strong>account settings</strong><span>profile, credentials, and data controls</span></a>
           </nav>
         </section>
 
         <section class="dashboard-panel dashboard-panel--index dashboard-panel--project-index">
-          <header><span>02</span><div><h2>project index</h2><p>Documents, collections, artifacts, and applications kept separate from writings.</p></div></header>
+          <header><span>02</span><div><h2>project index</h2><p>Documents, photographic projects, artifacts, and applications kept separate from writings.</p></div></header>
           <dl class="dashboard-stats-grid">
-            <div><dt>projects</dt><dd>{{ data.stats.project_total }}</dd></div><div><dt>documents</dt><dd>{{ data.stats.documents }}</dd></div><div><dt>collections</dt><dd>{{ data.stats.collections }}</dd></div><div><dt>artifacts</dt><dd>{{ data.stats.artifacts }}</dd></div><div><dt>applications</dt><dd>{{ data.stats.applications }}</dd></div>
-            <div><dt>drafts</dt><dd>{{ data.stats.project_drafts }}</dd></div><div><dt>published</dt><dd>{{ data.stats.project_published }}</dd></div><div><dt>scheduled</dt><dd>{{ data.stats.project_scheduled }}</dd></div><div><dt>unlisted</dt><dd>{{ data.stats.project_unlisted }}</dd></div><div><dt>archived</dt><dd>{{ data.stats.project_archived }}</dd></div>
+            <div><dt>projects</dt><dd>{{ data.stats.project_total }}</dd></div><div><dt>documents</dt><dd>{{ data.stats.documents }}</dd></div><div><dt>photographic</dt><dd>{{ data.stats.photographic ?? data.stats.collections }}</dd></div><div><dt>artifacts</dt><dd>{{ data.stats.artifacts }}</dd></div><div><dt>applications</dt><dd>{{ data.stats.applications }}</dd></div>
+            <div><dt>drafts</dt><dd>{{ data.stats.project_drafts }}</dd></div><div><dt>published</dt><dd>{{ data.stats.project_published }}</dd></div><div><dt>scheduled</dt><dd>{{ data.stats.project_scheduled }}</dd></div><div><dt>unlisted</dt><dd>{{ data.stats.project_unlisted }}</dd></div><div><dt>private</dt><dd>{{ data.stats.project_private }}</dd></div><div><dt>archived</dt><dd>{{ data.stats.project_archived }}</dd></div>
           </dl>
         </section>
 
         <section class="dashboard-panel dashboard-panel--index dashboard-panel--article-index">
           <header><span>03</span><div><h2>article index</h2><p>Writing resources and their publication state.</p></div></header>
           <dl class="dashboard-stats-grid">
-            <div><dt>articles</dt><dd>{{ data.stats.articles }}</dd></div><div><dt>drafts</dt><dd>{{ data.stats.article_drafts }}</dd></div><div><dt>published</dt><dd>{{ data.stats.article_published }}</dd></div><div><dt>scheduled</dt><dd>{{ data.stats.article_scheduled }}</dd></div><div><dt>unlisted</dt><dd>{{ data.stats.article_unlisted }}</dd></div><div><dt>archived</dt><dd>{{ data.stats.article_archived }}</dd></div>
+            <div><dt>articles</dt><dd>{{ data.stats.articles }}</dd></div><div><dt>drafts</dt><dd>{{ data.stats.article_drafts }}</dd></div><div><dt>published</dt><dd>{{ data.stats.article_published }}</dd></div><div><dt>scheduled</dt><dd>{{ data.stats.article_scheduled }}</dd></div><div><dt>unlisted</dt><dd>{{ data.stats.article_unlisted }}</dd></div><div><dt>private</dt><dd>{{ data.stats.article_private }}</dd></div><div><dt>archived</dt><dd>{{ data.stats.article_archived }}</dd></div>
           </dl>
         </section>
 
         <section class="dashboard-panel dashboard-panel--index dashboard-panel--exhibition-index">
           <header><span>04</span><div><h2>exhibition index</h2><p>Curated public arrangements.</p></div></header>
           <dl class="dashboard-stats-grid">
-            <div><dt>exhibitions</dt><dd>{{ data.stats.exhibitions }}</dd></div><div><dt>media library</dt><dd>{{ data.stats.media_assets }}</dd></div><div><dt>uploaded ZIPs</dt><dd>{{ data.stats.uploaded_zips }}</dd></div><div><dt>uploaded audio</dt><dd>{{ data.stats.uploaded_audio }}</dd></div><div><dt>uploaded documents</dt><dd>{{ data.stats.uploaded_documents }}</dd></div><div><dt>listening posts</dt><dd>{{ data.stats.listening_publications }}</dd></div>
+            <div><dt>exhibitions</dt><dd>{{ data.stats.exhibitions }}</dd></div><div><dt>resource collections</dt><dd>{{ data.stats.resource_collections }}</dd></div><div><dt>media library</dt><dd>{{ data.stats.media_assets }}</dd></div><div><dt>uploaded ZIPs</dt><dd>{{ data.stats.uploaded_zips }}</dd></div><div><dt>uploaded audio</dt><dd>{{ data.stats.uploaded_audio }}</dd></div><div><dt>uploaded documents</dt><dd>{{ data.stats.uploaded_documents }}</dd></div><div><dt>listening posts</dt><dd>{{ data.stats.listening_publications }}</dd></div>
           </dl>
         </section>
 
@@ -170,7 +171,7 @@ function recentEditedDate(value) {
               <img :src="project.thumbnail_url || project.image_url || DEFAULT_IMAGE_URL" :alt="project.thumbnail_image?.alt_text || project.title || ''" :style="{ objectPosition: `${project.thumbnail_image?.focal_x || 50}% ${project.thumbnail_image?.focal_y || 50}%` }">
               <div class="dashboard-resource-copy">
                 <a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a>
-                <span>{{ project.type }} · {{ project.status }}</span>
+                <span>{{ project.type }} · {{ projectPublicationLabel(project) }}</span>
                 <small v-if="project.type !== 'Article'">last edited {{ recentEditedDate(project.updated_at) }}</small>
               </div>
               <div class="dashboard-resource-actions">

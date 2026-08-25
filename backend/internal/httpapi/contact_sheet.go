@@ -191,16 +191,25 @@ func (s *Server) contactSheet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	display := project
-	if _, owner := s.currentUser(r); !owner {
+	_, owner := s.currentUser(r)
+	if !owner {
 		display = project.PublishedCopy()
 	}
-	if display.Type != store.ProjectTypeCollection {
-		writeError(w, http.StatusUnprocessableEntity, "contact sheets are available for collection projects only")
+	photographic := display.Type == store.ProjectTypePhotographic
+	switch display.PresentationProfile {
+	case store.PresentationSlideshow, store.PresentationVertical, store.PresentationGrid, store.PresentationField, store.PresentationContactSheet:
+		photographic = true
+	}
+	if !photographic {
+		writeError(w, http.StatusUnprocessableEntity, "contact sheets are available for photographic project presentations only")
 		return
 	}
 	options := parseContactSheetOptions(r)
 	applyContactSheetPreset(&options)
-	images := append([]store.ProjectImage(nil), display.Images...)
+	images := s.store.ProjectContentImages(project.ID, !owner)
+	if len(images) == 0 {
+		images = append([]store.ProjectImage(nil), display.Images...)
+	}
 	if len(options.ImageOrder) > 0 {
 		byID := make(map[string]store.ProjectImage, len(images))
 		for _, image := range images {

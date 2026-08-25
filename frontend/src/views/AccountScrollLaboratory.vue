@@ -78,7 +78,7 @@ async function save() {
   error.value = ''
   message.value = ''
   try {
-    const result = await api('/api/account/scroll-laboratory', { method: 'PUT', body: JSON.stringify(normalizeLaboratory(form)) })
+    const result = await api('/api/account/scroll-laboratory', { method: 'PUT', body: JSON.stringify(normalizeLaboratory(form)), successMessage: 'setting saved' })
     loadForm(result.laboratory)
     message.value = result.message
     window.dispatchEvent(new Event('listening-updated'))

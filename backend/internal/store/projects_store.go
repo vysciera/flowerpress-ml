@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -50,6 +51,9 @@ func (s *Store) routeInUse(route string, exceptID int64) bool {
 }
 
 func (s *Store) CreateProject(project Project) (Project, error) {
+	if err := validateCanonicalProjectMutation(project); err != nil {
+		return Project{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ValidateSlug(project.Slug); err != nil {
@@ -60,6 +64,7 @@ func (s *Store) CreateProject(project Project) (Project, error) {
 	}
 	now := time.Now().UTC()
 	project.ID = s.database.NextProjectID
+	project.ResourceID = defaultResourceID(ResourceSourceProject, project.ID)
 	base := defaultResourceBase(project.Title, project.ID)
 	used := make(map[string]int64)
 	for _, existing := range s.database.Projects {
@@ -76,15 +81,18 @@ func (s *Store) CreateProject(project Project) (Project, error) {
 	}
 	project.ResourceName = uniqueRouteName(base, project.ID, used)
 	project.normalize()
-	if project.Status == ProjectStatusPublished {
-		project.PublishedVersion = PublicationFromProject(project)
-		project.WorkingCopy = false
-	}
 	project.CreatedAt = now
 	project.UpdatedAt = now
+	project.Publication = preparePublicationTransition(project.Publication, PublicationState{}, now)
+	if project.Publication.Lifecycle == LifecyclePublished {
+		project.PublishedVersion = PublicationFromProjectWithContents(project, nil)
+		project.WorkingCopy = false
+	}
 	s.database.NextProjectID++
 	s.database.Projects = append(s.database.Projects, project)
-	if err := s.saveLocked(); err != nil {
+	s.ensureProjectResourceLocked(&s.database.Projects[len(s.database.Projects)-1])
+	s.syncAllProjectRelationshipsLocked()
+	if err := s.persistProjectLocked(project.ID, true); err != nil {
 		return Project{}, err
 	}
 	return project, nil
@@ -95,6 +103,9 @@ func (s *Store) UpdateProject(id int64, replacement Project) (Project, error) {
 }
 
 func (s *Store) UpdateProjectWithRedirect(id int64, replacement Project, preserveRedirect bool) (Project, error) {
+	if err := validateCanonicalProjectMutation(replacement); err != nil {
+		return Project{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ValidateSlug(replacement.Slug); err != nil {
@@ -110,6 +121,10 @@ func (s *Store) UpdateProjectWithRedirect(id int64, replacement Project, preserv
 		}
 		s.appendProjectRevisionLocked(current, "saved")
 		replacement.ID = current.ID
+		replacement.ResourceID = current.ResourceID
+		if strings.TrimSpace(replacement.PresentationProfile) == "" {
+			replacement.PresentationProfile = defaultPresentationProfile(replacement)
+		}
 		used := make(map[string]int64)
 		for _, existing := range s.database.Projects {
 			if existing.ID == id {
@@ -162,18 +177,28 @@ func (s *Store) UpdateProjectWithRedirect(id int64, replacement Project, preserv
 			}
 		}
 		replacement.SlugHistory = filteredHistory
-		if replacement.Status == ProjectStatusPublished {
-			replacement.PublishedVersion = PublicationFromProject(replacement)
-			replacement.WorkingCopy = false
-		} else if replacement.WorkingCopy && current.PublishedVersion != nil {
+		replacement.normalize()
+		if replacement.WorkingCopy && current.PublishedVersion != nil {
+			// Editing a published resource does not demote the visitor-facing publication.
+			replacement.Publication = current.Publication
 			replacement.PublishedVersion = current.PublishedVersion
+			replacement.WorkingCopy = true
+		} else if replacement.Publication.Lifecycle == LifecyclePublished {
+			replacement.Publication = preparePublicationTransition(replacement.Publication, current.Publication, replacement.UpdatedAt)
+			replacement.PublishedVersion = PublicationFromProjectWithContents(replacement, s.projectContentMembershipsLocked(current.ResourceID))
+			replacement.WorkingCopy = false
+		} else if replacement.Publication.Lifecycle == LifecycleArchived {
+			replacement.Publication = preparePublicationTransition(replacement.Publication, current.Publication, replacement.UpdatedAt)
+			replacement.PublishedVersion = current.PublishedVersion
+			replacement.WorkingCopy = false
 		} else {
 			replacement.PublishedVersion = nil
 			replacement.WorkingCopy = false
 		}
-		replacement.normalize()
 		s.database.Projects[i] = replacement
-		if err := s.saveLocked(); err != nil {
+		s.ensureProjectResourceLocked(&s.database.Projects[i])
+		s.syncAllProjectRelationshipsLocked()
+		if err := s.persistProjectLocked(id, true); err != nil {
 			return Project{}, err
 		}
 		return replacement, nil
@@ -224,9 +249,6 @@ func (s *Store) Projects(includeDraftsArgs ...bool) []Project {
 			}
 			return left.SortOrder < right.SortOrder
 		}
-		if left.Group != right.Group {
-			return left.Group < right.Group
-		}
 		if left.CreatedAt.Equal(right.CreatedAt) {
 			return left.ID > right.ID
 		}
@@ -250,10 +272,18 @@ func (s *Store) ProjectByID(id int64) (Project, error) {
 func (s *Store) ProjectBySlug(slug string) (Project, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, p := range s.database.Projects {
-		if p.ResourceKey() == slug {
-			p.normalize()
-			return p, false, nil
+	slug = strings.TrimSpace(slug)
+	rows, err := s.sqlite.queryTextRows(`SELECT id FROM projects WHERE slug = ? LIMIT 1`, slug)
+	if err != nil {
+		return Project{}, false, err
+	}
+	if len(rows) == 1 && len(rows[0]) > 0 {
+		id := sqliteInt64(rows[0][0])
+		for _, p := range s.database.Projects {
+			if p.ID == id {
+				p.normalize()
+				return p, false, nil
+			}
 		}
 	}
 	for _, p := range s.database.Projects {
@@ -278,6 +308,7 @@ func (s *Store) DeleteProject(id int64) (Project, error) {
 	defer s.mu.Unlock()
 	for i, p := range s.database.Projects {
 		if p.ID == id {
+			resourceID := p.ResourceID
 			s.database.Projects = append(s.database.Projects[:i], s.database.Projects[i+1:]...)
 			revisions := s.database.ProjectRevisions[:0]
 			for _, revision := range s.database.ProjectRevisions {
@@ -286,7 +317,8 @@ func (s *Store) DeleteProject(id int64) (Project, error) {
 				}
 			}
 			s.database.ProjectRevisions = revisions
-			if err := s.saveLocked(); err != nil {
+			s.cleanupResourceLocked(resourceID)
+			if err := s.persistProjectLocked(id, true); err != nil {
 				return Project{}, err
 			}
 			return p, nil
@@ -299,10 +331,61 @@ func (s *Store) DeleteAllProjects() ([]Project, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := append([]Project(nil), s.database.Projects...)
+	projectMediaPaths := map[string]struct{}{}
+	for _, project := range old {
+		for _, path := range project.AllImagePaths() {
+			path = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(path), "/"))
+			if path != "" {
+				projectMediaPaths[path] = struct{}{}
+			}
+		}
+		s.cleanupResourceLocked(project.ResourceID)
+	}
 	s.database.Projects = nil
 	s.database.ProjectRevisions = nil
-	if err := s.saveLocked(); err != nil {
-		return nil, err
+	s.database.SiteSettings.FeaturedProjectIDs = nil
+	s.database.SiteSettings.FeaturedArticleIDs = nil
+
+	// Project images are authored as Photograph resources by default. Removing
+	// only the Project left those Photograph identities alive, which in turn
+	// kept MediaAssets permanently "in use" and made the media library
+	// impossible to clear. Project-wide deletion owns that dependency chain:
+	// detach Photograph resources backed by images from the deleted Projects,
+	// then remove media rows that are no longer used elsewhere (for example an
+	// About image may legitimately keep a shared MediaAsset alive).
+	candidateMediaIDs := map[int64]struct{}{}
+	for _, asset := range s.database.MediaAssets {
+		if _, ok := projectMediaPaths[asset.Path]; ok {
+			candidateMediaIDs[asset.ID] = struct{}{}
+		}
+	}
+	photographs := s.database.Photographs[:0]
+	for _, photograph := range s.database.Photographs {
+		if _, candidate := candidateMediaIDs[photograph.MediaID]; candidate {
+			s.cleanupResourceLocked(photograph.ResourceID)
+			continue
+		}
+		photographs = append(photographs, photograph)
+	}
+	s.database.Photographs = photographs
+
+	media := s.database.MediaAssets[:0]
+	for _, asset := range s.database.MediaAssets {
+		if _, candidate := candidateMediaIDs[asset.ID]; candidate {
+			if usage, _ := s.mediaUsageLocked(asset.Path); usage == 0 {
+				continue
+			}
+		}
+		media = append(media, asset)
+	}
+	s.database.MediaAssets = media
+
+	// This is a destructive account-data boundary, so rewrite the relational
+	// representation as one canonical state instead of leaving dependent rows
+	// to a sequence of partial incremental deletes.
+	if err := s.rebuildDatabaseLocked(); err != nil {
+		s.rollbackMemoryFromSQLiteLocked()
+		return nil, fmt.Errorf("delete all projects: %w", err)
 	}
 	return old, nil
 }

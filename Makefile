@@ -1,12 +1,20 @@
-.PHONY: install dev dev-backend dev-frontend check test build binary clean compose-config compose-up compose-down deploy backup health verify-backup restore-backup
+.PHONY: install dev dev-backend dev-frontend check test build binary clean compose-config compose-up compose-down deploy backup health verify-backup restore-backup microgarden-zip
 
 install:
-	cd frontend && if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+	cd frontend && npm install --legacy-peer-deps --include=optional --no-audit --no-fund
 
 dev:
+	@node frontend/scripts/assert-dev-ports-free.mjs 8080 5173
 	@set -e; \
 	(cd backend && $(MAKE) run-dev) & backend_pid=$$!; \
 	trap 'kill $$backend_pid 2>/dev/null || true' EXIT INT TERM; \
+	sleep 1; \
+	if ! kill -0 $$backend_pid 2>/dev/null; then \
+		echo "Flowerpress backend failed to start; refusing to launch the frontend against a stale server." >&2; \
+		wait $$backend_pid || true; \
+		exit 1; \
+	fi; \
+	echo "Flowerpress frontend: http://localhost:5173"; \
 	cd frontend && npm run dev
 
 dev-backend:
@@ -23,7 +31,7 @@ test:
 	cd frontend && npm run check
 
 build:
-	cd frontend && if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+	cd frontend && npm install --legacy-peer-deps --include=optional --no-audit --no-fund
 	cd frontend && npm run check && npm run build
 	rm -rf backend/cmd/server/webdist
 	mkdir -p backend/cmd/server/webdist
@@ -63,3 +71,7 @@ restore-backup:
 	docker compose stop app
 	docker compose run --rm --no-deps app restore-backup "$(PATH)"
 	docker compose start app
+
+microgarden-zip:
+	./ops/package-microgarden.sh
+

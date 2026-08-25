@@ -3,19 +3,11 @@ package store
 import "strings"
 
 var projectTypeCanonical = map[string]string{
-	"article":     ProjectTypeArticle,
-	"document":    ProjectTypeDocument,
-	"collection":  ProjectTypeCollection,
-	"artifact":    ProjectTypeArtifact,
-	"application": ProjectTypeApplication,
-}
-
-var projectStatusCanonical = map[string]string{
-	"draft":     ProjectStatusDraft,
-	"published": ProjectStatusPublished,
-	"unlisted":  ProjectStatusUnlisted,
-	"scheduled": ProjectStatusScheduled,
-	"archived":  ProjectStatusArchived,
+	"article":      ProjectTypeArticle,
+	"document":     ProjectTypeDocument,
+	"photographic": ProjectTypePhotographic,
+	"artifact":     ProjectTypeArtifact,
+	"application":  ProjectTypeApplication,
 }
 
 var applicationStatusCanonical = map[string]string{
@@ -25,7 +17,7 @@ var applicationStatusCanonical = map[string]string{
 	ApplicationStatusUnavailable: ApplicationStatusUnavailable,
 }
 
-// CanonicalProjectType normalizes a user- or archive-supplied project type.
+// CanonicalProjectType validates the current project type vocabulary.
 // The empty value is intentionally not assigned a default here; callers choose
 // the context-appropriate default themselves.
 func CanonicalProjectType(value string) (string, bool) {
@@ -35,16 +27,6 @@ func CanonicalProjectType(value string) (string, bool) {
 
 func IsProjectType(value string) bool {
 	_, ok := CanonicalProjectType(value)
-	return ok
-}
-
-func CanonicalProjectStatus(value string) (string, bool) {
-	canonical, ok := projectStatusCanonical[strings.ToLower(strings.TrimSpace(value))]
-	return canonical, ok
-}
-
-func IsProjectStatus(value string) bool {
-	_, ok := CanonicalProjectStatus(value)
 	return ok
 }
 

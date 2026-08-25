@@ -32,7 +32,7 @@ import (
 var embeddedFrontend embed.FS
 
 var (
-	version = "0.4.0"
+	version = "0.7.2"
 	commit  = "unknown"
 )
 
@@ -50,6 +50,50 @@ func main() {
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "migrate":
+			source := databasePath
+			if len(os.Args) > 2 {
+				source = os.Args[2]
+			}
+			report, err := store.MigrateToCanonical(source)
+			if err != nil {
+				logger.Error("canonical migration failed", "source", source, "error", err)
+				os.Exit(1)
+			}
+			logger.Info("canonical migration complete", "source_format", report.SourceFormat, "target_format", report.TargetFormat, "database", report.DatabasePath, "backup", report.BackupPath, "projects", report.Projects, "photographs", report.Photographs, "collections", report.Collections, "resources", report.Resources)
+			return
+		case "migrate-archive":
+			if len(os.Args) != 4 {
+				logger.Error("migrate-archive requires an input and output JSON path")
+				os.Exit(2)
+			}
+			contents, err := os.ReadFile(os.Args[2])
+			if err != nil {
+				logger.Error("read legacy archive", "error", err)
+				os.Exit(1)
+			}
+			migrated, err := store.MigrateContentExport(contents)
+			if err != nil {
+				logger.Error("archive migration failed", "error", err)
+				os.Exit(1)
+			}
+			encoded, err := json.MarshalIndent(migrated, "", "  ")
+			if err != nil {
+				logger.Error("encode migrated archive", "error", err)
+				os.Exit(1)
+			}
+			temporary := os.Args[3] + ".tmp"
+			if err := os.WriteFile(temporary, append(encoded, '\n'), 0o600); err != nil {
+				logger.Error("write migrated archive", "error", err)
+				os.Exit(1)
+			}
+			if err := os.Rename(temporary, os.Args[3]); err != nil {
+				_ = os.Remove(temporary)
+				logger.Error("publish migrated archive", "error", err)
+				os.Exit(1)
+			}
+			logger.Info("archive migration complete", "input", os.Args[2], "output", os.Args[3], "version", migrated.Version)
+			return
 		case "verify-backup":
 			if len(os.Args) < 3 {
 				logger.Error("verify-backup requires a backup directory")
@@ -168,6 +212,15 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
+	if transitions, err := st.ApplyScheduledPublicationTransitions(time.Now().UTC()); err != nil {
+		fatal(logger, fmt.Sprintf("apply scheduled publication transitions: %v", err))
+	} else if transitions.Changed() {
+		logger.Info("scheduled publication transitions applied at startup",
+			"projects_published", transitions.ProjectsPublished,
+			"projects_archived", transitions.ProjectsArchived,
+			"exhibitions_published", transitions.ExhibitionsPublished,
+			"exhibitions_archived", transitions.ExhibitionsArchived)
+	}
 	devSeedUser := mustBoolEnv(logger, "DEV_SEED_USER", false)
 	if devSeedUser {
 		if appEnv != "development" {
@@ -195,7 +248,7 @@ func main() {
 		os.Exit(1)
 	}
 	server := httpapi.New(httpapi.Config{
-		SetupToken: setupToken, AppEnv: appEnv, DataDir: dataDir, BaseURL: baseURL, Logger: logger,
+		SetupToken: setupToken, AppEnv: appEnv, DataDir: dataDir, BaseURL: baseURL, DevFrontendURL: strings.TrimSpace(os.Getenv("DEV_FRONTEND_URL")), Logger: logger,
 		StaticFS: staticFS, Version: version, Commit: commit,
 		MaxImageBytes:         maxImageBytes,
 		MaxUploadRequestBytes: maxUploadRequestBytes,
@@ -218,6 +271,9 @@ func main() {
 	if backupInterval > 0 {
 		go automaticBackups(backupContext, logger, st, dataDir, backupInterval, backupRetention)
 	}
+	publicationContext, cancelPublications := context.WithCancel(context.Background())
+	defer cancelPublications()
+	go automaticPublicationTransitions(publicationContext, logger, st, 30*time.Second)
 
 	errorsChannel := make(chan error, 1)
 	go func() {
@@ -239,6 +295,7 @@ func main() {
 	}
 	server.BeginShutdown()
 	cancelBackups()
+	cancelPublications()
 	shutdownContext, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownContext); err != nil {
@@ -260,6 +317,33 @@ func configureLogger() *slog.Logger {
 func fatal(logger *slog.Logger, message string) {
 	logger.Error(message)
 	os.Exit(1)
+}
+
+func automaticPublicationTransitions(ctx context.Context, logger *slog.Logger, st *store.Store, interval time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			result, err := st.ApplyScheduledPublicationTransitions(now.UTC())
+			if err != nil {
+				logger.Error("scheduled publication transition failed", "error", err)
+				continue
+			}
+			if result.Changed() {
+				logger.Info("scheduled publication transitions applied",
+					"projects_published", result.ProjectsPublished,
+					"projects_archived", result.ProjectsArchived,
+					"exhibitions_published", result.ExhibitionsPublished,
+					"exhibitions_archived", result.ExhibitionsArchived)
+			}
+		}
+	}
 }
 
 func automaticBackups(ctx context.Context, logger *slog.Logger, st *store.Store, dataDir string, interval time.Duration, retention int) {

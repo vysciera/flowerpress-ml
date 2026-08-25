@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import EditorPanel from '../components/forms/EditorPanel.vue'
-import ArticleImageFields from '../components/forms/ArticleImageFields.vue'
 import RelationshipsPanel from '../components/forms/RelationshipsPanel.vue'
 import ReviewLinksPanel from '../components/forms/ReviewLinksPanel.vue'
 import RevisionHistoryPanel from '../components/forms/RevisionHistoryPanel.vue'
@@ -10,12 +9,14 @@ import MarkdownEditor from '../components/MarkdownEditor.vue'
 import { api, apiUpload } from '../lib/api.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { changedFieldLabels } from '../lib/format.js'
-import { PROJECT_STATUS_VALUES } from '../lib/resources.js'
+import { publicationLabel, PUBLICATION_LIFECYCLE_VALUES, PUBLICATION_VISIBILITY_VALUES } from '../lib/resources.js'
 import { articleImageReferences, renderMarkdown, slugify } from '../lib/text.js'
 import { useFormSections } from '../composables/useFormSections.js'
 import { useProjectRevisions } from '../composables/useProjectRevisions.js'
 import { useUnsavedGuard } from '../composables/useUnsavedGuard.js'
 import { askConfirm } from '../state/confirm.js'
+import { showNotice } from '../state/notice.js'
+import { openLightbox } from '../state/lightbox.js'
 import { articleEditSlug, navigate, route, routeClick } from '../state/router.js'
 
 const editSlug = articleEditSlug(route.path)
@@ -32,11 +33,15 @@ const editorRef = ref(null)
 const previewEditorRef = ref(null)
 const previewMode = ref(false)
 const imagePickerOpen = ref(false)
+const spreadPickerOpen = ref(false)
+const spreadSelection = ref([])
 const media = ref([])
 const allProjects = ref([])
 const existingImages = ref([])
 const libraryImages = ref([])
 const newImages = ref([])
+const articleContents = ref([])
+const imageSequence = ref([])
 const thumbnailChoice = ref('')
 const thumbnailFile = ref(null)
 const thumbnailPreview = ref('')
@@ -48,7 +53,7 @@ const currentArticleID = ref(0)
 const wasPublished = ref(false)
 const thumbnailMediaOpen = ref(false)
 const { revisions, loadRevisions } = useProjectRevisions(projectAPIBase, editing)
-const { collapsed, toggleSection } = useFormSections({ routes: false, identity: false, writing: false, images: true, reviewLinks: true, relationships: true, revisions: true })
+const { collapsed, toggleSection } = useFormSections({ routes: false, identity: false, writing: false, images: true, discovery: true, reviewLinks: true, relationships: true, revisions: true })
 
 function currentArticleDate() {
   return new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).format(new Date())
@@ -61,8 +66,10 @@ const form = reactive({
   date_year: currentArticleDate(),
   description: '',
   text: '',
-  status: 'Draft',
+  lifecycle: 'draft',
+  visibility: 'private',
   publish_at: '',
+  unpublish_at: '',
   reading_mode: 'Continuous',
   show_backlinks: true,
   password_hint: '',
@@ -72,6 +79,13 @@ const form = reactive({
   previous_project_id: '',
   next_project_id: '',
   related_project_ids: [],
+  discovery_title: '',
+  discovery_description: '',
+  discovery_canonical_url: '',
+  discovery_social_title: '',
+  discovery_social_description: '',
+  discovery_social_image_url: '',
+  discovery_indexing: 'inherit',
 })
 
 function uid(prefix = 'article-image') {
@@ -98,11 +112,41 @@ function normalizeImage(image = {}, extra = {}) {
     file: extra.file || null,
     preview: extra.preview || '',
     mediaAssetID: extra.mediaAssetID || null,
+    authored: Boolean(extra.authored || image.authored),
+    author_as_photograph: image.author_as_photograph === false ? false : Boolean(extra.author_as_photograph ?? true),
+    resource_id: extra.resource_id || image.resource_id || '',
+    display_width: extra.display_width || image.display_width || 'large',
+    spread_id: extra.spread_id || image.spread_id || '',
+    spread_note: extra.spread_note || image.spread_note || '',
   }
 }
 
+
+const publicationStatusLabel = computed(() => publicationLabel(form.lifecycle, form.visibility, form.publish_at))
 const keptExisting = computed(() => existingImages.value.filter((image) => image.keep))
-const activeImages = computed(() => [...keptExisting.value, ...libraryImages.value, ...newImages.value])
+function imageToken(source, image) { return `${source}:${source === 'existing' ? image.id : image.localID}` }
+function currentImageEntries() {
+  return [
+    ...keptExisting.value.map((image) => ({ source: 'existing', image, token: imageToken('existing', image) })),
+    ...libraryImages.value.map((image) => ({ source: 'library', image, token: imageToken('library', image) })),
+    ...newImages.value.map((image) => ({ source: 'new', image, token: imageToken('new', image) })),
+  ]
+}
+function syncImageSequence() {
+  const entries = currentImageEntries()
+  const valid = new Set(entries.map((entry) => entry.token))
+  imageSequence.value = imageSequence.value.filter((token) => valid.has(token))
+  const seen = new Set(imageSequence.value)
+  entries.forEach((entry) => { if (!seen.has(entry.token)) imageSequence.value.push(entry.token) })
+}
+const orderedImageEntries = computed(() => {
+  const entries = currentImageEntries()
+  const byToken = new Map(entries.map((entry) => [entry.token, entry]))
+  const ordered = imageSequence.value.map((token) => byToken.get(token)).filter(Boolean)
+  const seen = new Set(ordered.map((entry) => entry.token))
+  return [...ordered, ...entries.filter((entry) => !seen.has(entry.token))]
+})
+const activeImages = computed(() => orderedImageEntries.value.map((entry) => entry.image))
 const previewImages = computed(() => activeImages.value.map((image) => ({
   ...image,
   url: image.preview || image.poster_url || image.url,
@@ -110,7 +154,6 @@ const previewImages = computed(() => activeImages.value.map((image) => ({
 })))
 const references = computed(() => new Set(articleImageReferences(form.text)))
 const articlePath = computed(() => `/articles/${form.slug || slugify(form.title) || 'untitled-article'}`)
-const previewHTML = computed(() => renderMarkdown(form.text, { images: previewImages.value }))
 const relationOptions = computed(() => allProjects.value.filter((project) => Number(project.id) !== Number(currentArticleID.value)))
 const selectedThumbnailImage = computed(() => {
   const [source, id] = thumbnailChoice.value.split(':')
@@ -134,7 +177,43 @@ const selectedThumbnailLabel = computed(() => {
   if (selectedThumbnailImage.value) return selectedThumbnailImage.value.title || selectedThumbnailImage.value.file?.name || 'attached article image'
   return currentThumbnailURL.value ? 'current thumbnail' : 'Flowerpress default image'
 })
+
+function normalizeArticleContent(item = {}) {
+  return {
+    membership_id: Number(item.membership_id) || 0, resource_id: item.resource_id || item.member_resource_id || '',
+    kind: item.kind || 'resource', position: Number(item.position) || 0, metadata: { ...(item.metadata || {}) },
+    title: item.title || 'untitled', caption: item.caption || '', date: item.date || '', alt_text: item.alt_text || '', media: item.media || null,
+  }
+}
+function contentForImage(image) {
+  const url = image?.url || image?.poster_url || ''
+  if (!url) return null
+  return articleContents.value.find((item) => item.kind === 'photograph' && (item.media?.url === url || item.media?.poster_url === url)) || null
+}
+function applyContentToImage(image, index = 0) {
+  const content = contentForImage(image)
+  if (!content) return image
+  image.authored = true
+  image.resource_id = content.resource_id
+  image.display_width = content.metadata?.display_width || 'large'
+  image.spread_id = ''
+  image.spread_note = ''
+  return image
+}
+const previewHTML = computed(() => renderMarkdown(form.text, { images: previewImages.value }))
+function handlePreviewMediaClick(event) {
+  const target = event.target?.closest?.('[data-article-image-id]')
+  if (!target) return
+  const id = String(target.dataset.articleImageId || '')
+  const index = previewImages.value.findIndex((image) => String(image.id) === id)
+  if (index < 0) return
+  event.preventDefault()
+  openLightbox(previewImages.value, index, form.title || 'article')
+}
 const previewCoverReferencedInline = computed(() => Boolean(selectedThumbnailImage.value?.id) && references.value.has(String(selectedThumbnailImage.value.id)))
+const usedArticleImages = computed(() => activeImages.value.filter((image) => references.value.has(String(image.id))))
+const spreadSelectableImages = computed(() => activeImages.value)
+const spreadSelectedImages = computed(() => spreadSelection.value.map((id) => activeImages.value.find((image) => String(image.id) === String(id))).filter(Boolean))
 
 function mark() { dirty.value = true }
 function imagePayload(image) {
@@ -150,6 +229,26 @@ function imagePayload(image) {
     article_layout: image.article_layout || 'center',
   }
 }
+function articleContentsPayload() {
+  return articleContents.value.map((item, index) => ({ member_resource_id: item.resource_id, position: index + 1, metadata: item.metadata || {} }))
+}
+function serverImageSequence() {
+  syncImageSequence()
+  return orderedImageEntries.value.map(({ source, image }) => {
+    if (source === 'existing') return `existing:${image.id}`
+    if (source === 'library') return `library:${libraryImages.value.findIndex((item) => item.localID === image.localID)}`
+    return `new:${newImages.value.findIndex((item) => item.localID === image.localID)}`
+  })
+}
+function pendingAuthorPositions() {
+  return orderedImageEntries.value.flatMap((entry, index) => entry.image.author_as_photograph && !entry.image.authored ? [index + 1] : [])
+}
+function pendingAuthorMetadata() {
+  return Object.fromEntries(orderedImageEntries.value.flatMap((entry, index) => {
+    if (!entry.image.author_as_photograph || entry.image.authored) return []
+    return [[String(index + 1), { display_width: entry.image.display_width || 'large' }]]
+  }))
+}
 function activeEditor() {
   return previewMode.value ? previewEditorRef.value : editorRef.value
 }
@@ -157,6 +256,31 @@ function insertImage(image) {
   activeEditor()?.insertBlock(`::: image ${image.id}`)
   imagePickerOpen.value = false
   mark()
+}
+function toggleSpreadImage(image) {
+  const id = String(image?.id || '')
+  if (!id) return
+  const next = new Set(spreadSelection.value.map(String))
+  if (next.has(id)) next.delete(id)
+  else if (next.size < 3) next.add(id)
+  spreadSelection.value = [...next]
+}
+function openSpreadPicker() {
+  spreadSelection.value = []
+  spreadPickerOpen.value = true
+}
+function insertSelectedSpread() {
+  const images = spreadSelectedImages.value.slice(0, 3)
+  if (!images.length) return
+  const block = ['::: start-spread', ...images.map((image) => `::: image ${image.id}`), '::: end-spread'].join('\n')
+  activeEditor()?.insertBlock(block)
+  spreadPickerOpen.value = false
+  spreadSelection.value = []
+  mark()
+}
+function addMediaForSpread(asset) {
+  const image = addMedia(asset)
+  if (image) toggleSpreadImage(image)
 }
 function imagePlaced(image) { return references.value.has(String(image.id)) }
 function clearThumbnailFor(source, image) {
@@ -166,13 +290,15 @@ function clearThumbnailFor(source, image) {
 function removeExisting(image) {
   clearThumbnailFor('existing', image)
   image.keep = false
+  syncImageSequence()
   mark()
 }
-function restoreExisting(image) { image.keep = true; mark() }
+function restoreExisting(image) { image.keep = true; syncImageSequence(); mark() }
 function removeLibrary(index) {
   const image = libraryImages.value[index]
   clearThumbnailFor('library', image)
   libraryImages.value.splice(index, 1)
+  syncImageSequence()
   mark()
 }
 function removeNew(index) {
@@ -180,6 +306,7 @@ function removeNew(index) {
   clearThumbnailFor('new', image)
   if (image?.preview) URL.revokeObjectURL(image.preview)
   newImages.value.splice(index, 1)
+  syncImageSequence()
   mark()
 }
 function chooseThumbnail(source, image) {
@@ -214,9 +341,11 @@ function addFiles(event) {
       localID: uid('new'),
       file,
       preview: URL.createObjectURL(file),
+      author_as_photograph: true,
     }))
   }
   if (!thumbnailChoice.value && newImages.value.length) chooseThumbnail('new', newImages.value[0])
+  syncImageSequence()
   mark()
 }
 function addMedia(asset) {
@@ -229,8 +358,9 @@ function addMedia(asset) {
     srcset: asset.srcset || '',
     title: asset.title || '',
     alt_text: asset.alt_text || '',
-  }, { source: 'library', localID: uid('library'), mediaAssetID: asset.id })
+  }, { source: 'library', localID: uid('library'), mediaAssetID: asset.id, author_as_photograph: true })
   libraryImages.value.push(image)
+  syncImageSequence()
   if (!thumbnailChoice.value) chooseThumbnail('library', image)
   mark()
   return image
@@ -251,7 +381,8 @@ function revisionChanges(revision) {
     ['date', snapshot.date_year || '', form.date_year || ''],
     ['description', snapshot.description || '', form.description || ''],
     ['writing', snapshot.text || '', form.text || ''],
-    ['status', snapshot.status || '', form.status || ''],
+    ['lifecycle', snapshot.publication?.lifecycle || 'draft', form.lifecycle],
+    ['visibility', snapshot.publication?.visibility || 'private', form.visibility],
     ['reading mode', snapshot.reading_mode || 'Continuous', form.reading_mode || 'Continuous'],
     ['backlinks visibility', snapshot.show_backlinks !== false, form.show_backlinks !== false],
     ['relationships', JSON.stringify([snapshot.parent_project_id || 0, snapshot.previous_project_id || 0, snapshot.next_project_id || 0, snapshot.related_project_ids || []]), JSON.stringify([Number(form.parent_project_id) || 0, Number(form.previous_project_id) || 0, Number(form.next_project_id) || 0, form.related_project_ids || []])],
@@ -294,8 +425,10 @@ async function load() {
       date_year: article.date_year || currentArticleDate(),
       description: article.description || '',
       text: article.text || '',
-      status: article.status || 'Draft',
-      publish_at: article.publish_at ? new Date(article.publish_at).toISOString().slice(0, 16) : '',
+      lifecycle: article.publication?.lifecycle || 'draft',
+      visibility: article.publication?.visibility || 'private',
+      publish_at: article.publication?.publish_at ? new Date(article.publication.publish_at).toISOString().slice(0, 16) : '',
+      unpublish_at: article.publication?.unpublish_at ? new Date(article.publication.unpublish_at).toISOString().slice(0, 16) : '',
       reading_mode: article.reading_mode || 'Continuous',
       show_backlinks: article.show_backlinks !== false,
       password_hint: article.password_hint || '',
@@ -305,14 +438,23 @@ async function load() {
       previous_project_id: article.previous_project_id || '',
       next_project_id: article.next_project_id || '',
       related_project_ids: article.related_project_ids || [],
+      discovery_title: article.discovery?.title || '',
+      discovery_description: article.discovery?.description || '',
+      discovery_canonical_url: article.discovery?.canonical_url || '',
+      discovery_social_title: article.discovery?.social_title || '',
+      discovery_social_description: article.discovery?.social_description || '',
+      discovery_social_image_url: article.discovery?.social_image_url || '',
+      discovery_indexing: article.discovery?.indexing || 'inherit',
     })
     currentArticleID.value = Number(article.id) || 0
     originalSlug.value = article.slug || ''
     originalPath.value = article.link_url || articlePath.value
     currentThumbnailURL.value = article.thumbnail_url || article.image_url || ''
     projectPasswordProtected.value = Boolean(article.password_protected)
-    wasPublished.value = article.status === 'Published' || Boolean(article.working_changes)
-    existingImages.value = (article.images || []).map((image) => normalizeImage(image, { source: 'existing', keep: true }))
+    wasPublished.value = article.publication?.lifecycle === 'published' || Boolean(article.working_changes)
+    articleContents.value = (data.contents || []).map(normalizeArticleContent)
+    existingImages.value = (article.images || []).map((image, index) => applyContentToImage(normalizeImage(image, { source: 'existing', keep: true }), index))
+    imageSequence.value = existingImages.value.map((image) => imageToken('existing', image))
     const chosen = existingImages.value.find((image) => String(image.id) === String(article.thumbnail_image?.id) || image.url === currentThumbnailURL.value)
     const selectedMedia = media.value.find((asset) => asset.url === currentThumbnailURL.value)
     thumbnailChoice.value = chosen ? `existing:${chosen.id}` : (selectedMedia ? `media:${selectedMedia.id}` : '')
@@ -325,8 +467,18 @@ async function load() {
   }
 }
 
-function appendBaseFields(data, statusOverride, workingCopy = false) {
-  const status = statusOverride || form.status
+function appendBaseFields(data, mode = 'normal') {
+  let lifecycle = form.lifecycle
+  let visibility = form.visibility
+  let publishAt = form.publish_at
+  let unpublishAt = form.unpublish_at
+  const workingCopy = mode === 'working'
+  if (mode === 'draft') {
+    lifecycle = 'draft'
+    visibility = 'private'
+    publishAt = ''
+    unpublishAt = ''
+  }
   const fields = {
     type: 'Article',
     title: form.title,
@@ -334,31 +486,40 @@ function appendBaseFields(data, statusOverride, workingCopy = false) {
     date_year: form.date_year,
     description: form.description,
     text: form.text,
-    status,
-    publish_at: form.publish_at,
+    lifecycle,
+    visibility,
+    publish_at: publishAt,
+    unpublish_at: unpublishAt,
     reading_mode: form.reading_mode,
-    collection_view: 'Slideshow',
     artifact_layout: 'SideBySide',
     artifact_subtype: 'image',
     sort_order: 0,
-    group: '',
     hide_backlinks: form.show_backlinks ? 'false' : 'true',
     hide_artifact_image_info: 'false',
     password_hint: form.password_hint,
     project_password: form.project_password,
     clear_project_password: form.clear_project_password ? 'true' : 'false',
     parent_project_id: form.parent_project_id || '', previous_project_id: form.previous_project_id || '', next_project_id: form.next_project_id || '', related_project_ids: JSON.stringify(form.related_project_ids || []), working_copy: workingCopy ? 'true' : 'false',
+    discovery_title: form.discovery_title,
+    discovery_description: form.discovery_description,
+    discovery_canonical_url: form.discovery_canonical_url,
+    discovery_social_title: form.discovery_social_title,
+    discovery_social_description: form.discovery_social_description,
+    discovery_social_image_url: form.discovery_social_image_url,
+    discovery_indexing: form.discovery_indexing,
   }
   Object.entries(fields).forEach(([key, value]) => data.append(key, value ?? ''))
 }
 
-async function submit(statusOverride, workingCopy = false) {
+async function submit(mode = 'normal') {
   error.value = ''
   message.value = ''
-  const status = statusOverride || form.status
-  if (!form.title.trim()) { error.value = 'title is required'; return }
-  if (status !== 'Draft' && !form.text.trim()) { error.value = 'article content is required before publishing'; return }
-  if (status === 'Scheduled' && !form.publish_at) { error.value = 'scheduled articles require a publication time'; return }
+  const workingCopy = mode === 'working'
+  const lifecycle = mode === 'draft' ? 'draft' : form.lifecycle
+  const scheduled = lifecycle === 'draft' && mode !== 'draft' && Boolean(form.publish_at)
+  if (!form.title.trim()) { error.value = 'title is required'; showNotice(error.value, 'error'); return }
+  if (!workingCopy && (lifecycle === 'published' || scheduled) && !form.text.trim()) { error.value = 'article content is required before publishing'; showNotice(error.value, 'error'); return }
+  if (scheduled && !form.publish_at) { error.value = 'scheduled articles require a publication time'; showNotice(error.value, 'error'); return }
   let preserveRedirect = true
   if (editing && (form.slug !== originalSlug.value || articlePath.value !== originalPath.value)) {
     const choice = await askConfirm({
@@ -377,16 +538,15 @@ async function submit(statusOverride, workingCopy = false) {
   uploadProgress.value = 0
   try {
     const data = new FormData()
-    appendBaseFields(data, statusOverride, workingCopy)
+    appendBaseFields(data, mode)
     data.append('preserve_redirect', preserveRedirect ? 'true' : 'false')
+    data.append('resource_contents', JSON.stringify(articleContentsPayload()))
     data.append('existing_images', JSON.stringify(keptExisting.value.map(imagePayload)))
     data.append('library_images', JSON.stringify(libraryImages.value.map(imagePayload)))
     data.append('new_image_metadata', JSON.stringify(newImages.value.map(imagePayload)))
-    data.append('image_sequence', JSON.stringify([
-      ...keptExisting.value.map((image) => `existing:${image.id}`),
-      ...libraryImages.value.map((_image, index) => `library:${index}`),
-      ...newImages.value.map((_image, index) => `new:${index}`),
-    ]))
+    data.append('image_sequence', JSON.stringify(serverImageSequence()))
+    data.append('author_image_positions', JSON.stringify(pendingAuthorPositions()))
+    data.append('author_image_metadata', JSON.stringify(pendingAuthorMetadata()))
     newImages.value.forEach((image) => data.append('images', image.file))
 
     if (thumbnailChoice.value.startsWith('existing:')) data.append('thumbnail_existing_id', thumbnailChoice.value.slice('existing:'.length))
@@ -408,6 +568,7 @@ async function submit(statusOverride, workingCopy = false) {
       body: data,
       onProgress: (value) => { uploadProgress.value = value },
       busyMessage: 'saving article...',
+      successMessage: editing ? 'article saved' : 'article created',
     })
     dirty.value = false
     await navigate(result.project.link_url, { bypassGuard: true })
@@ -458,13 +619,14 @@ onBeforeUnmount(() => {
 
     <form v-else class="article-authoring-form" @submit.prevent="submit()" @input="mark" @change="mark">
       <section class="article-publish-bar">
-        <div><span>{{ previewMode ? 'live preview' : (editing ? 'editing' : 'creating') }}</span><strong>{{ form.title || 'untitled article' }}</strong><small>{{ form.status }} · {{ form.reading_mode }}</small></div>
+        <div><span>{{ previewMode ? 'live preview' : (editing ? 'editing' : 'creating') }}</span><strong>{{ form.title || 'untitled article' }}</strong><small>{{ publicationStatusLabel }} · {{ form.reading_mode }}</small></div>
         <div class="article-publish-actions">
+          <button type="button" @click="openSpreadPicker">insert spread</button>
           <button type="button" @click="previewMode = !previewMode">{{ previewMode ? 'back to form' : 'live preview' }}</button>
           <template v-if="!previewMode">
             <button type="submit" :disabled="loading">{{ loading ? 'saving…' : (editing ? 'update article' : 'create article') }}</button>
-            <button type="button" :disabled="loading" @click="submit('Draft')">save draft</button>
-            <button v-if="editing && wasPublished" type="button" :disabled="loading" @click="submit('Draft', true)">save working copy</button>
+            <button type="button" :disabled="loading" @click="submit('draft')">save draft</button>
+            <button v-if="editing && wasPublished" type="button" :disabled="loading" @click="submit('working')">save working copy</button>
             <button v-if="editing" type="button" class="danger-button" :disabled="loading" @click="removeArticle">delete</button>
           </template>
         </div>
@@ -479,12 +641,11 @@ onBeforeUnmount(() => {
               <span class="project-type-mark project-type-mark--article article-reader-kicker">article</span>
               <h1>{{ form.title || 'untitled article' }}</h1>
               <p v-if="form.date_year" class="article-reader-date">{{ form.date_year }}</p>
-              <div v-if="form.description" class="article-reader-deck markdown-body" v-html="renderMarkdown(form.description)"></div>
             </header>
             <figure v-if="!previewCoverReferencedInline" class="article-reader-cover">
               <img :src="selectedThumbnail" :alt="form.title || 'Article thumbnail'">
             </figure>
-            <div class="article-reader-copy markdown-body" v-html="previewHTML"></div>
+            <div class="article-reader-copy markdown-body" @click="handlePreviewMediaClick" v-html="previewHTML"></div>
           </article>
         </div>
 
@@ -498,10 +659,13 @@ onBeforeUnmount(() => {
             :internal-links="relationOptions"
             allow-page-break
             allow-image-insert
+            allow-spread-insert
             @insert-image="imagePickerOpen = true"
+            @insert-spread="openSpreadPicker"
           />
           <div class="article-preview-editor-actions">
             <button type="button" @click="imagePickerOpen = true">insert image</button>
+            <button type="button" @click="openSpreadPicker">insert spread</button>
             <button type="button" @click="previewMode = false">back to full form</button>
           </div>
         </aside>
@@ -537,9 +701,11 @@ onBeforeUnmount(() => {
           <div class="form-grid article-identity-grid">
             <label>title *<input v-model="form.title" required></label>
             <label>date<input v-model="form.date_year" placeholder="August 7, 2026"></label>
-            <label>publication state<select v-model="form.status"><option v-for="status in PROJECT_STATUS_VALUES" :key="status" :value="status">{{ status }}</option></select></label>
+            <label>lifecycle<select v-model="form.lifecycle"><option v-for="value in PUBLICATION_LIFECYCLE_VALUES" :key="value" :value="value">{{ value }}</option></select></label>
+            <label>visibility<select v-model="form.visibility"><option v-for="value in PUBLICATION_VISIBILITY_VALUES" :key="value" :value="value">{{ value }}</option></select></label>
             <label>reading mode<select v-model="form.reading_mode"><option>Continuous</option><option>Paged</option></select></label>
-            <label v-if="form.status === 'Scheduled'" class="span-two">publish at<input v-model="form.publish_at" type="datetime-local" required></label>
+            <label v-if="form.lifecycle === 'draft'" class="span-two">publish at<input v-model="form.publish_at" type="datetime-local"></label>
+            <label v-if="form.lifecycle === 'published'" class="span-two">unpublish at<input v-model="form.unpublish_at" type="datetime-local"></label>
             <label class="span-two">description<textarea v-model="form.description" rows="4" placeholder="optional index description"></textarea></label>
           </div>
         </EditorPanel>
@@ -553,39 +719,43 @@ onBeforeUnmount(() => {
             :internal-links="relationOptions"
             allow-page-break
             allow-image-insert
+            allow-spread-insert
             @insert-image="imagePickerOpen = true"
+            @insert-spread="openSpreadPicker"
           />
         </EditorPanel>
 
-        <EditorPanel class="article-image-desk" number="04" title="images" description="Attach images, choose their article layout, and place them into the writing." :collapsed="collapsed.images" actions-class="article-image-desk-actions" @toggle="toggleSection('images')">
+        <EditorPanel class="article-image-desk" number="04" title="images in use" description="This is a readout of media currently referenced by the article. Choose or upload images from the insertion dialogs rather than managing a separate article image library." :collapsed="collapsed.images" actions-class="article-image-desk-actions" @toggle="toggleSection('images')">
           <template #actions>
-            <label class="html-button">upload images<input class="visually-hidden" type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp" @change="addFiles"></label>
             <button type="button" @click="imagePickerOpen = true">insert image</button>
+            <button type="button" @click="openSpreadPicker">insert spread</button>
           </template>
-            <div v-if="existingImages.length || libraryImages.length || newImages.length" class="article-image-list">
-              <article v-for="image in existingImages" :key="`existing-${image.id}`" :class="{ removed: !image.keep }">
-                <img :src="image.poster_url || image.url" :alt="image.alt_text || image.title">
-                <ArticleImageFields :image="image" />
-                <div class="article-image-actions"><button v-if="image.keep" type="button" @click="insertImage(image)">{{ imagePlaced(image) ? 'insert again' : 'insert in article' }}</button><button v-if="image.keep" type="button" @click="chooseThumbnail('existing', image)">{{ thumbnailChoice === `existing:${image.id}` ? 'thumbnail selected' : 'use thumbnail' }}</button><button type="button" @click="image.keep ? removeExisting(image) : restoreExisting(image)">{{ image.keep ? 'remove' : 'restore' }}</button></div>
-              </article>
-              <article v-for="(image, index) in libraryImages" :key="`library-${image.localID}`">
-                <img :src="image.poster_url || image.url" :alt="image.alt_text || image.title">
-                <ArticleImageFields :image="image" />
-                <div class="article-image-actions"><button type="button" @click="insertImage(image)">{{ imagePlaced(image) ? 'insert again' : 'insert in article' }}</button><button type="button" @click="chooseThumbnail('library', image)">{{ thumbnailChoice === `library:${image.localID}` ? 'thumbnail selected' : 'use thumbnail' }}</button><button type="button" @click="removeLibrary(index)">remove</button></div>
-              </article>
-              <article v-for="(image, index) in newImages" :key="`new-${image.localID}`">
-                <img :src="image.preview" :alt="image.alt_text || image.title || image.file?.name">
-                <ArticleImageFields :image="image" :title-placeholder="image.file?.name || ''" />
-                <div class="article-image-actions"><button type="button" @click="insertImage(image)">{{ imagePlaced(image) ? 'insert again' : 'insert in article' }}</button><button type="button" @click="chooseThumbnail('new', image)">{{ thumbnailChoice === `new:${image.localID}` ? 'thumbnail selected' : 'use thumbnail' }}</button><button type="button" @click="removeNew(index)">remove</button></div>
-              </article>
-            </div>
-            <p v-else class="compact-owner-empty">No article images attached.</p>
+          <div v-if="usedArticleImages.length" class="article-used-image-list">
+            <article v-for="image in usedArticleImages" :key="`used-${image.id}`">
+              <img :src="image.preview || image.poster_url || image.url" :alt="image.alt_text || image.title">
+              <div><strong>{{ image.title || image.file?.name || 'untitled image' }}</strong><small>referenced in article · {{ image.authored || image.author_as_photograph ? 'Photograph' : 'image media' }}</small></div>
+              <button type="button" @click="chooseThumbnail(image.source || (image.file ? 'new' : 'existing'), image)">use thumbnail</button>
+            </article>
+          </div>
+          <p v-else class="compact-owner-empty">No images are currently referenced by this article.</p>
+        </EditorPanel>
+
+        <EditorPanel class="article-discovery-panel" number="05" title="discovery / sharing" description="Optional search and link-preview overrides. Blank fields inherit the article and site defaults." :collapsed="collapsed.discovery" collapse-label="discovery and sharing" @toggle="toggleSection('discovery')">
+          <div class="form-grid">
+            <label>search title<input v-model="form.discovery_title" maxlength="180" :placeholder="form.title || 'inherits article title'"></label>
+            <label>indexing<select v-model="form.discovery_indexing"><option value="inherit">inherit publication state</option><option value="index">index public publication</option><option value="noindex">noindex</option></select><small>Unlisted, private, draft, and password-gated articles remain noindex regardless.</small></label>
+            <label class="span-two">search description<textarea v-model="form.discovery_description" rows="3" maxlength="1000" :placeholder="form.description || 'inherits article description'"></textarea></label>
+            <label class="span-two">canonical URL<input v-model="form.discovery_canonical_url" placeholder="blank = current Flowerpress URL"></label>
+            <label>share title<input v-model="form.discovery_social_title" maxlength="180" placeholder="blank = search/article title"></label>
+            <label>share image URL<input v-model="form.discovery_social_image_url" placeholder="blank = article thumbnail"></label>
+            <label class="span-two">share description<textarea v-model="form.discovery_social_description" rows="3" maxlength="1000" placeholder="blank = search/article description"></textarea></label>
+          </div>
         </EditorPanel>
 
         <ReviewLinksPanel
           v-if="editing"
           :api-base="projectAPIBase"
-          number="05"
+          number="06"
           description="Create revocable, optionally expiring access to this article before public release."
           :collapsed="collapsed.reviewLinks"
           @toggle="toggleSection('reviewLinks')"
@@ -597,7 +767,7 @@ onBeforeUnmount(() => {
           class="article-relationships-panel"
           :form="form"
           :options="relationOptions"
-          number="06"
+          number="07"
           description="Connect this writing to sequences, parent work, and related resources without changing its article route."
           :collapsed="collapsed.relationships"
           noun="resource"
@@ -611,7 +781,7 @@ onBeforeUnmount(() => {
           class="article-revisions-panel"
           :revisions="revisions"
           :changes="revisionChanges"
-          number="07"
+          number="08"
           description="Each saved update preserves the previous article state."
           :collapsed="collapsed.revisions"
           @toggle="toggleSection('revisions')"
@@ -619,6 +789,38 @@ onBeforeUnmount(() => {
         />
       </div>
     </form>
+
+    <div v-if="spreadPickerOpen" class="article-image-picker-overlay" @click.self="spreadPickerOpen = false">
+      <section class="article-image-picker-dialog article-spread-picker-dialog" role="dialog" aria-modal="true" aria-label="Insert spread">
+        <header class="article-image-picker-header"><div><span>insert spread</span><strong>choose up to three images · {{ spreadSelectedImages.length }} / 3 selected</strong></div><div class="article-image-picker-header-actions"><button type="button" :disabled="!spreadSelectedImages.length" @click="insertSelectedSpread">insert {{ spreadSelectedImages.length }}-image spread</button><button type="button" @click="spreadPickerOpen = false">close</button></div></header>
+        <label class="article-image-upload-space">
+          <strong>upload image</strong>
+          <span>Uploads become reusable Media and are authored as Photographs by default.</span>
+          <input type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp" @change="addFiles">
+        </label>
+        <section v-if="spreadSelectableImages.length" class="article-image-picker-section">
+          <header><strong>attached / selected media</strong><small>{{ spreadSelectedImages.length }} / 3 selected</small></header>
+          <div class="article-image-picker-grid article-spread-selection-grid">
+            <article v-for="image in spreadSelectableImages" :key="`spread-attached-${image.id}`" :class="{ selected: spreadSelection.includes(String(image.id)) }">
+              <img :src="image.preview || image.poster_url || image.url" :alt="image.alt_text || image.title">
+              <span>{{ image.title || image.file?.name || 'untitled image' }}</span>
+              <button type="button" :disabled="!spreadSelection.includes(String(image.id)) && spreadSelection.length >= 3" @click="toggleSpreadImage(image)">{{ spreadSelection.includes(String(image.id)) ? 'selected' : 'select' }}</button>
+            </article>
+          </div>
+        </section>
+        <section class="article-image-picker-section">
+          <header><strong>media library</strong><small>{{ media.length }}</small></header>
+          <div v-if="media.length" class="article-image-picker-grid">
+            <article v-for="asset in media" :key="`spread-media-${asset.id}`">
+              <img :src="asset.poster_url || asset.url" :alt="asset.alt_text || asset.title || asset.original_name">
+              <span>{{ asset.title || asset.original_name || asset.path }}</span>
+              <button type="button" :disabled="spreadSelection.length >= 3 && !mediaAdded(asset)" @click="addMediaForSpread(asset)">{{ mediaAdded(asset) ? 'select attached' : 'add + select' }}</button>
+            </article>
+          </div>
+        </section>
+        <footer class="article-spread-picker-footer"><span>The spread is inserted directly into Markdown as a bounded block.</span></footer>
+      </section>
+    </div>
 
     <div v-if="imagePickerOpen" class="article-image-picker-overlay" @click.self="imagePickerOpen = false">
       <section class="article-image-picker-dialog" role="dialog" aria-modal="true" aria-label="Insert image">

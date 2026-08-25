@@ -78,8 +78,15 @@ func (s *Server) publicAbout(a store.AboutPage) store.PublicAboutPage {
 	return public
 }
 
-func (s *Server) getAbout(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) getAbout(w http.ResponseWriter, r *http.Request) {
 	a := s.store.About()
+	visibility := store.NormalizeAboutVisibility(a.Visibility)
+	if visibility == store.VisibilityPrivate {
+		if _, owner := s.currentUser(r); !owner {
+			writeError(w, http.StatusNotFound, "about unavailable")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"about": s.publicAbout(a)})
 }
 func (s *Server) getAboutAdmin(w http.ResponseWriter, _ *http.Request, _ store.User) {
@@ -153,10 +160,19 @@ func (s *Server) updateAbout(w http.ResponseWriter, r *http.Request, _ store.Use
 		}
 	}
 	imageDisplaySize := store.NormalizeAboutImageDisplaySize(imageDisplaySizeValue)
+	visibilityValue := strings.TrimSpace(r.FormValue("visibility"))
+	if visibilityValue == "" {
+		visibilityValue = a.DraftVisibility
+		if strings.TrimSpace(visibilityValue) == "" {
+			visibilityValue = a.Visibility
+		}
+	}
+	visibility := store.NormalizeAboutVisibility(visibilityValue)
 	if imagePath == "" {
 		metadata = store.AboutImageMetadata{}
 	}
 	a.DraftText = text
+	a.DraftVisibility = visibility
 	a.DraftLinks = links
 	a.DraftImagePath = imagePath
 	a.DraftImageMetadata = metadata
@@ -165,6 +181,7 @@ func (s *Server) updateAbout(w http.ResponseWriter, r *http.Request, _ store.Use
 	if action == "publish" {
 		old := a.ImagePath
 		a.Text = text
+		a.Visibility = visibility
 		a.ContactLinks = links
 		a.ImagePath = imagePath
 		a.ImageMetadata = metadata

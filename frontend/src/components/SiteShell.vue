@@ -18,6 +18,7 @@ const greetings = [
 ]
 
 const hasPublishedExhibitions = ref(false)
+const aboutVisibility = ref('public')
 const ownerStats = ref(null)
 const transmission = ref(null)
 const activeIndex = ref(0)
@@ -64,6 +65,7 @@ const stripStyle = computed(() => transmissionStyle(laboratory.value))
 const duplicateLine = computed(() => ['continuous', 'train', 'bidirectional'].includes(laboratory.value.motion))
 const articleAuthoring = computed(() => route.path === '/articles/new' || /^\/articles\/[^/]+\/edit\/?$/.test(route.path))
 const articleReadingRoute = computed(() => route.path.startsWith('/articles/') && !articleAuthoring.value)
+const showAboutNavigation = computed(() => session.authenticated || aboutVisibility.value === 'public')
 const ownerContext = computed(() => {
   if (route.path.startsWith('/articles') || route.path === '/account/articles') return 'article'
   if (route.path.startsWith('/exhibitions') || route.path === '/account/exhibitions') return 'exhibition'
@@ -75,6 +77,10 @@ const ownerCreate = computed(() => ownerContext.value ? ({
   article: { label: '+ article', path: '/articles/new' },
   exhibition: { label: '+ exhibition', path: '/account/exhibitions?new=1' },
 })[ownerContext.value] : null)
+const ownerShowcase = computed(() => ({
+  project: { label: 'project showcase', path: '/account/site?showcase=project' },
+  article: { label: 'article showcase', path: '/account/site?showcase=article' },
+})[ownerContext.value] || null)
 const ownerStatusLinks = computed(() => {
   if (!ownerContext.value) return []
   const stats = ownerStats.value || {}
@@ -82,10 +88,11 @@ const ownerStatusLinks = computed(() => {
   const read = (name) => Number(stats[`${prefix}${name}`] ?? 0)
   const base = ownerContext.value === 'article' ? '/account/articles' : ownerContext.value === 'exhibition' ? '/account/exhibitions' : '/account/projects'
   return [
-    { label: 'drafts', count: read('drafts'), path: `${base}?status=Draft` },
-    { label: 'archived', count: read('archived'), path: `${base}?status=Archived` },
-    { label: 'unlisted', count: read('unlisted'), path: `${base}?status=Unlisted` },
-    { label: 'scheduled', count: read('scheduled'), path: `${base}?status=Scheduled` },
+    { label: 'drafts', count: read('drafts'), path: `${base}?lifecycle=draft&scheduled=false` },
+    { label: 'archived', count: read('archived'), path: `${base}?lifecycle=archived` },
+    { label: 'unlisted', count: read('unlisted'), path: `${base}?lifecycle=published&visibility=unlisted` },
+    { label: 'private', count: read('private'), path: `${base}?lifecycle=published&visibility=private` },
+    { label: 'scheduled', count: read('scheduled'), path: `${base}?lifecycle=draft&scheduled=true` },
   ]
 })
 const quickNavigateValue = computed(() => {
@@ -199,13 +206,11 @@ async function refreshListening() {
 
 async function refreshNavigation() {
   const request = ++navigationRequest
-  try {
-    const data = await api('/api/exhibitions')
-    if (request === navigationRequest) hasPublishedExhibitions.value = Boolean(data.exhibitions?.length)
-  } catch {
-    if (request === navigationRequest) hasPublishedExhibitions.value = false
-  }
-
+  const [exhibitionsResult, aboutResult] = await Promise.allSettled([api('/api/exhibitions'), api('/api/about')])
+  if (request !== navigationRequest) return
+  hasPublishedExhibitions.value = exhibitionsResult.status === 'fulfilled' && Boolean(exhibitionsResult.value.exhibitions?.length)
+  if (aboutResult.status === 'fulfilled') aboutVisibility.value = aboutResult.value.about?.visibility || 'public'
+  else aboutVisibility.value = session.authenticated ? 'private' : 'private'
 }
 
 async function refreshOwnerStats() {
@@ -265,7 +270,7 @@ watch(() => laboratory.value.motion, restartTimers)
         <a href="/projects" @click="routeClick($event, '/projects')">projects</a>
         <a href="/articles" @click="routeClick($event, '/articles')">articles</a>
         <a v-if="hasPublishedExhibitions" href="/exhibitions" @click="routeClick($event, '/exhibitions')">exhibitions</a>
-        <a href="/about/" @click="routeClick($event, '/about/')">about</a>
+        <a v-if="showAboutNavigation" href="/about/" @click="routeClick($event, '/about/')">about</a>
         <a class="html-button" href="/flowers/" @click="routeClick($event, '/flowers/')">flowers</a>
       </nav>
     </header>
@@ -273,6 +278,7 @@ watch(() => laboratory.value.motion, restartTimers)
     <nav v-if="session.authenticated" class="owner-utility-rail" aria-label="Owner utilities">
       <div class="owner-create-links">
         <a v-if="ownerCreate" :href="ownerCreate.path" @click="routeClick($event, ownerCreate.path)">{{ ownerCreate.label }}</a>
+        <a v-if="ownerShowcase" :href="ownerShowcase.path" @click="routeClick($event, ownerShowcase.path)">{{ ownerShowcase.label }}</a>
       </div>
       <div v-if="ownerStatusLinks.length" class="owner-status-links" aria-label="Current resource status indexes">
         <a v-for="item in ownerStatusLinks" :key="item.label" :href="item.path" @click="routeClick($event, item.path)">{{ item.label }} [{{ item.count }}]</a>

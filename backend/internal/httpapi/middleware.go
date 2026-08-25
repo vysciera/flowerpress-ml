@@ -125,3 +125,22 @@ func ParseBoolEnv(name string, fallback bool) bool {
 	}
 	return parsed
 }
+
+func (s *Server) publicationTransitions(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		result, err := s.store.ApplyScheduledPublicationTransitions(time.Now().UTC())
+		if err != nil {
+			s.config.Logger.Error("apply scheduled publication transitions", "error", err)
+			s.internalError(w, err)
+			return
+		}
+		if result.Changed() {
+			s.config.Logger.Info("scheduled publication transitions applied",
+				"projects_published", result.ProjectsPublished,
+				"projects_archived", result.ProjectsArchived,
+				"exhibitions_published", result.ExhibitionsPublished,
+				"exhibitions_archived", result.ExhibitionsArchived)
+		}
+		next.ServeHTTP(w, r)
+	})
+}

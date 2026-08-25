@@ -86,7 +86,7 @@ func TestRenderContactSheet(t *testing.T) {
 	writeContactSheetTestImage(t, filepath.Join(uploads, "two.jpg"), 120, 180, color.RGBA{R: 50, G: 100, B: 170, A: 255})
 
 	s := &Server{config: Config{DataDir: dataDir}}
-	project := store.Project{Title: "contact proof", Type: store.ProjectTypeCollection}
+	project := store.Project{Title: "contact proof", Type: store.ProjectTypePhotographic}
 	images := []store.ProjectImage{
 		{ID: "one", Path: "projects/one.jpg", Title: "one", Date: "2026", Width: 180, Height: 120},
 		{ID: "two", Path: "projects/two.jpg", Width: 120, Height: 180},
@@ -117,14 +117,13 @@ func TestContactSheetInlinePreviewDisposition(t *testing.T) {
 	if magickBinary() == "" {
 		t.Skip("ImageMagick unavailable")
 	}
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	metadata, _ := json.Marshal([]map[string]string{{"title": "first"}, {"title": "second"}})
 	body, kind := multipartBody(t, map[string][]string{
 		"title": {"Preview Collection"}, "description": {"Preview."}, "text": {"Body."},
-		"type": {"Collection"}, "status": {"Published"}, "new_image_metadata": {string(metadata)},
+		"type": {"Photographic"}, "lifecycle": {"published"}, "visibility": {"public"}, "new_image_metadata": {string(metadata)},
 	}, []multipartTestFile{
 		{Field: "images", Filename: "one.jpg", Contents: contactSheetJPEGBytes(t, 80, 60, color.RGBA{R: 120, G: 80, B: 50, A: 255})},
 		{Field: "images", Filename: "two.jpg", Contents: contactSheetJPEGBytes(t, 60, 80, color.RGBA{R: 40, G: 100, B: 140, A: 255})},

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +19,7 @@ type Config struct {
 	AppEnv                string
 	DataDir               string
 	BaseURL               string
+	DevFrontendURL        string
 	Logger                *slog.Logger
 	StaticFS              fs.FS
 	Version               string
@@ -42,6 +44,7 @@ type Server struct {
 	startedAt  time.Time
 	limiter    *rateLimiter
 	imageQueue chan struct{}
+	mediaMu    sync.Mutex
 	restoring  atomic.Bool
 	draining   atomic.Bool
 	httpClient *http.Client
@@ -67,7 +70,7 @@ func New(config Config, st *store.Store, sessions *auth.SessionManager) *Server 
 		config.MaxAssetBytes = 500 << 20
 	}
 	if config.Version == "" {
-		config.Version = "0.4.0"
+		config.Version = "0.5.3"
 	}
 	if config.Commit == "" {
 		config.Commit = "unknown"
@@ -88,15 +91,13 @@ func New(config Config, st *store.Store, sessions *auth.SessionManager) *Server 
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.recoverPanic(s.securityHeaders(s.csrfCookie(s.logRequests(s.mux))))
+	return s.recoverPanic(s.securityHeaders(s.csrfCookie(s.logRequests(s.publicationTransitions(s.mux)))))
 }
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.health)
 	s.mux.HandleFunc("GET /readyz", s.ready)
 	s.mux.HandleFunc("GET /api/health", s.health)
-	s.mux.HandleFunc("GET /api/healthz", s.health)
-	s.mux.HandleFunc("GET /api/readyz", s.ready)
 	s.mux.HandleFunc("GET /api/session", s.getSession)
 	s.mux.HandleFunc("GET /favicon.ico", s.serveFavicon)
 	s.mux.HandleFunc("POST /api/register", s.rateLimit("register", 5, 15*time.Minute, s.requireCSRF(s.register)))
@@ -108,7 +109,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)
 	s.mux.HandleFunc("GET /api/articles", s.listArticles)
 	s.mux.HandleFunc("GET /api/house", s.houseTopology)
-	s.mux.HandleFunc("GET /api/internal-topology", s.houseTopology)
 	s.mux.HandleFunc("GET /api/account/house", s.requireUser(s.houseTopologyAdmin))
 	s.mux.HandleFunc("PUT /api/account/house", s.requireCSRF(s.requireUser(s.updateHouseTopology)))
 	s.mux.HandleFunc("GET /api/projects/{slug}", s.getProject)
@@ -151,15 +151,34 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/media", s.requireCSRF(s.requireUser(s.uploadMedia)))
 	s.mux.HandleFunc("PUT /api/media/{id}", s.requireCSRF(s.requireUser(s.updateMedia)))
 	s.mux.HandleFunc("POST /api/media/{id}/replace", s.requireCSRF(s.requireUser(s.replaceMedia)))
+	s.mux.HandleFunc("POST /api/media/{id}/photograph", s.requireCSRF(s.requireUser(s.createPhotographFromMedia)))
 	s.mux.HandleFunc("DELETE /api/media/{id}", s.requireCSRF(s.requireUser(s.deleteMedia)))
+	s.mux.HandleFunc("GET /api/account/resources", s.requireUser(s.listOntology))
+	s.mux.HandleFunc("GET /api/account/resource-catalog", s.requireUser(s.resourceCatalog))
+	s.mux.HandleFunc("GET /api/account/collections", s.requireUser(s.listCollections))
+	s.mux.HandleFunc("POST /api/account/collections", s.requireCSRF(s.requireUser(s.createCollection)))
+	s.mux.HandleFunc("GET /api/account/collections/{id}", s.requireUser(s.getCollection))
+	s.mux.HandleFunc("PUT /api/account/collections/{id}", s.requireCSRF(s.requireUser(s.updateCollection)))
+	s.mux.HandleFunc("DELETE /api/account/collections/{id}", s.requireCSRF(s.requireUser(s.deleteCollection)))
+	s.mux.HandleFunc("POST /api/account/resource-relationships", s.requireCSRF(s.requireUser(s.createResourceRelationship)))
+	s.mux.HandleFunc("PUT /api/account/resource-relationships/{id}", s.requireCSRF(s.requireUser(s.updateResourceRelationship)))
+	s.mux.HandleFunc("DELETE /api/account/resource-relationships/{id}", s.requireCSRF(s.requireUser(s.deleteResourceRelationship)))
+	s.mux.HandleFunc("GET /api/photographs", s.requireUser(s.listPhotographs))
+	s.mux.HandleFunc("PUT /api/photographs/{id}", s.requireCSRF(s.requireUser(s.updatePhotograph)))
+	s.mux.HandleFunc("DELETE /api/photographs/{id}", s.requireCSRF(s.requireUser(s.deletePhotograph)))
 	s.mux.HandleFunc("GET /api/account/export", s.requireUser(s.exportAccountContent))
 	s.mux.HandleFunc("POST /api/account/restore", s.requireCSRF(s.requireUser(s.restoreAccountContent)))
 	s.mux.HandleFunc("GET /api/account/local-backup", s.requireUser(s.localBackupStatus))
 	s.mux.HandleFunc("POST /api/account/local-backup", s.requireCSRF(s.requireUser(s.createLocalBackup)))
 	s.mux.HandleFunc("POST /api/account/local-backup/restore", s.requireCSRF(s.requireUser(s.restoreLocalBackup)))
+	s.mux.HandleFunc("GET /api/account/database-status", s.requireUser(s.databaseStatus))
+	s.mux.HandleFunc("POST /api/account/database-maintenance", s.requireCSRF(s.requireUser(s.databaseMaintenance)))
+	s.mux.HandleFunc("GET /api/account/media-gc", s.requireUser(s.mediaGarbageStatus))
+	s.mux.HandleFunc("POST /api/account/media-gc", s.requireCSRF(s.requireUser(s.cleanMediaGarbage)))
 
 	s.advancedRoutes()
 	s.studioRoutes()
+	s.discoveryRoutes()
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "API route not found")
 	})
@@ -210,6 +229,11 @@ func (s *Server) serveFrontend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
+	if s.config.AppEnv == "development" && strings.TrimSpace(s.config.DevFrontendURL) != "" {
+		target := strings.TrimRight(strings.TrimSpace(s.config.DevFrontendURL), "/") + r.URL.RequestURI()
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+		return
+	}
 	if s.config.StaticFS == nil {
 		http.NotFound(w, r)
 		return
@@ -218,7 +242,7 @@ func (s *Server) serveFrontend(w http.ResponseWriter, r *http.Request) {
 	if name == "." || name == "" {
 		name = "index.html"
 	}
-	if info, err := fs.Stat(s.config.StaticFS, name); err == nil && !info.IsDir() {
+	if info, err := fs.Stat(s.config.StaticFS, name); err == nil && !info.IsDir() && name != "index.html" {
 		if strings.HasPrefix(name, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
@@ -232,6 +256,7 @@ func (s *Server) serveFrontend(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	contents = s.frontendHTML(r, contents)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(contents)

@@ -57,7 +57,7 @@ function chooseAvatar(event) {
 async function saveProfile() {
   error.value = ''; loading.value = true
   try {
-    await api('/api/account/settings/site', { method: 'PUT', body: JSON.stringify({ site_title: profile.site_title, intro: profile.intro, featured_project_ids: [], featured_exhibition_id: 0 }), busy: true })
+    await api('/api/account/settings/site', { method: 'PUT', body: JSON.stringify({ site_title: profile.site_title, intro: profile.intro, featured_project_ids: [] }), busy: true })
     if (avatar.value) { const body = new FormData(); body.append('photo', avatar.value); await apiUpload('/api/account/photo', { body }) }
     if (favicon.value) { const body = new FormData(); body.append('favicon', favicon.value); await apiUpload('/api/account/favicon', { body }) }
     const data = await api('/api/account/deployment'); deployment.value = data.deployment; readiness.value = data.readiness; stage.value = 'environment'

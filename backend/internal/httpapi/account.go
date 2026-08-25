@@ -17,10 +17,11 @@ func (s *Server) getAccount(w http.ResponseWriter, _ *http.Request, user store.U
 	exhibitionRecords := s.store.Exhibitions(true)
 	exhibitions := len(exhibitionRecords)
 	articles, documents, collections, artifacts, applications, drafts, published, scheduled, unlisted, archived := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-	projectDrafts, projectPublished, projectScheduled, projectUnlisted, projectArchived := 0, 0, 0, 0, 0
-	articleDrafts, articlePublished, articleScheduled, articleUnlisted, articleArchived := 0, 0, 0, 0, 0
-	exhibitionDrafts, exhibitionArchived := 0, 0
+	projectDrafts, projectPublished, projectScheduled, projectUnlisted, projectPrivate, projectArchived := 0, 0, 0, 0, 0, 0
+	articleDrafts, articlePublished, articleScheduled, articleUnlisted, articlePrivate, articleArchived := 0, 0, 0, 0, 0, 0
+	exhibitionDrafts, exhibitionPublished, exhibitionScheduled, exhibitionUnlisted, exhibitionPrivate, exhibitionArchived := 0, 0, 0, 0, 0, 0
 	uploadedAudio, uploadedDocuments, uploadedZIPs := 0, 0, 0
+	now := time.Now().UTC()
 	recent := []store.PublicProject{}
 	for _, p := range projects {
 		isArticle := p.Type == store.ProjectTypeArticle
@@ -35,36 +36,42 @@ func (s *Server) getAccount(w http.ResponseWriter, _ *http.Request, user store.U
 		} else {
 			collections++
 		}
-		switch p.Status {
-		case store.ProjectStatusDraft:
+		switch store.PublicationBucket(p.Publication, now) {
+		case "draft":
 			drafts++
 			if isArticle {
 				articleDrafts++
 			} else {
 				projectDrafts++
 			}
-		case store.ProjectStatusPublished:
+		case "published":
 			published++
 			if isArticle {
 				articlePublished++
 			} else {
 				projectPublished++
 			}
-		case store.ProjectStatusScheduled:
+		case "scheduled":
 			scheduled++
 			if isArticle {
 				articleScheduled++
 			} else {
 				projectScheduled++
 			}
-		case store.ProjectStatusUnlisted:
+		case "unlisted":
 			unlisted++
 			if isArticle {
 				articleUnlisted++
 			} else {
 				projectUnlisted++
 			}
-		case store.ProjectStatusArchived:
+		case "private":
+			if isArticle {
+				articlePrivate++
+			} else {
+				projectPrivate++
+			}
+		case "archived":
 			archived++
 			if isArticle {
 				articleArchived++
@@ -86,28 +93,36 @@ func (s *Server) getAccount(w http.ResponseWriter, _ *http.Request, user store.U
 				}
 			}
 		}
-		if p.Status != store.ProjectStatusArchived && len(recent) < 5 {
+		if p.Publication.Lifecycle != store.LifecycleArchived && len(recent) < 5 {
 			recent = append(recent, p.Public())
 		}
 	}
 	for _, exhibition := range exhibitionRecords {
-		switch exhibition.Status {
-		case store.ProjectStatusDraft:
+		switch store.PublicationBucket(exhibition.Publication, now) {
+		case "draft":
 			exhibitionDrafts++
-		case store.ProjectStatusArchived:
+		case "published":
+			exhibitionPublished++
+		case "scheduled":
+			exhibitionScheduled++
+		case "unlisted":
+			exhibitionUnlisted++
+		case "private":
+			exhibitionPrivate++
+		case "archived":
 			exhibitionArchived++
 		}
 	}
 	listening := s.store.ListeningState()
 	houses := s.siteHouseCount(projects, exhibitionRecords, listening)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user.Public(), "stats": map[string]int{
-		"projects": len(projects), "project_total": documents + collections + artifacts + applications, "articles": articles, "documents": documents, "collections": collections, "artifacts": artifacts, "applications": applications,
-		"drafts": drafts, "published": published, "scheduled": scheduled, "unlisted": unlisted, "archived": archived, "exhibitions": exhibitions,
-		"project_drafts": projectDrafts, "project_published": projectPublished, "project_scheduled": projectScheduled, "project_unlisted": projectUnlisted, "project_archived": projectArchived,
-		"article_drafts": articleDrafts, "article_published": articlePublished, "article_scheduled": articleScheduled, "article_unlisted": articleUnlisted, "article_archived": articleArchived,
-		"exhibition_drafts": exhibitionDrafts, "exhibition_published": exhibitions - exhibitionDrafts - exhibitionArchived, "exhibition_scheduled": 0, "exhibition_unlisted": 0, "exhibition_archived": exhibitionArchived,
+		"projects": len(projects), "project_total": documents + collections + artifacts + applications, "articles": articles, "documents": documents, "collections": collections, "photographic": collections, "artifacts": artifacts, "applications": applications,
+		"drafts": drafts, "published": published, "scheduled": scheduled, "unlisted": unlisted, "private": projectPrivate + articlePrivate, "archived": archived, "exhibitions": exhibitions,
+		"project_drafts": projectDrafts, "project_published": projectPublished, "project_scheduled": projectScheduled, "project_unlisted": projectUnlisted, "project_private": projectPrivate, "project_archived": projectArchived,
+		"article_drafts": articleDrafts, "article_published": articlePublished, "article_scheduled": articleScheduled, "article_unlisted": articleUnlisted, "article_private": articlePrivate, "article_archived": articleArchived,
+		"exhibition_drafts": exhibitionDrafts, "exhibition_published": exhibitionPublished, "exhibition_scheduled": exhibitionScheduled, "exhibition_unlisted": exhibitionUnlisted, "exhibition_private": exhibitionPrivate, "exhibition_archived": exhibitionArchived,
 		"uploaded_audio": uploadedAudio, "uploaded_documents": uploadedDocuments, "uploaded_zips": uploadedZIPs,
-		"media_assets": len(s.store.MediaAssets()), "listening_publications": len(listening.History), "houses": houses,
+		"media_assets": len(s.store.MediaAssets()), "resource_collections": len(s.store.Collections(true)), "listening_publications": len(listening.History), "houses": houses,
 	}, "diagnostics": s.store.Diagnostics(), "recent_projects": recent, "listening": listening.Summary(strings.TrimSpace(s.config.LastFMAPIKey) != "")})
 }
 func (s *Server) updateUserPhoto(w http.ResponseWriter, r *http.Request, user store.User) {

@@ -81,7 +81,7 @@ async function replaceFile(event, asset) {
   progress.value = 0
   error.value = ''
   try {
-    const data = await apiUpload(`/api/media/${asset.id}/replace`, { body, onProgress: (value) => { progress.value = value } })
+    const data = await apiUpload(`/api/media/${asset.id}/replace`, { body, onProgress: (value) => { progress.value = value }, successMessage: 'media replaced' })
     Object.assign(asset, data.media, { url: `${data.media.url}?v=${Date.now()}` })
     message.value = 'Media file replaced without changing its project references.'
   } catch (caught) {
@@ -92,11 +92,36 @@ async function replaceFile(event, asset) {
 }
 async function save(asset) {
   try {
-    await api(`/api/media/${asset.id}`, { method: 'PUT', body: JSON.stringify({ title: asset.draftTitle, alt_text: asset.draftAlt }), busy: true })
+    await api(`/api/media/${asset.id}`, { method: 'PUT', body: JSON.stringify({ title: asset.draftTitle, alt_text: asset.draftAlt }), busy: true, successMessage: 'media settings saved' })
     asset.title = asset.draftTitle
     asset.alt_text = asset.draftAlt
     asset.editing = false
     message.value = 'Media metadata updated.'
+  } catch (caught) {
+    error.value = caught.message
+  }
+}
+async function createPhotograph(asset) {
+  try {
+    const data = await api(`/api/media/${asset.id}/photograph`, { method: 'POST', body: JSON.stringify({}), busy: true, busyMessage: 'creating photograph resource...' })
+    asset.photograph_id = data.photograph?.id || 0
+    asset.photograph_resource_id = data.photograph?.resource_id || ''
+    asset.usage_count = (Number(asset.usage_count) || 0) + 1
+    message.value = 'Image promoted to a photograph resource. The media file remains unchanged.'
+  } catch (caught) {
+    error.value = caught.message
+  }
+}
+async function removePhotograph(asset) {
+  if (!asset.photograph_id) return
+  const confirmed = await askConfirm({ title: 'Remove photograph resource?', message: 'This removes the authored Photograph identity but keeps the underlying media file and any normal project uses.', confirmLabel: 'remove photograph' })
+  if (!confirmed) return
+  try {
+    await api(`/api/photographs/${asset.photograph_id}`, { method: 'DELETE' })
+    asset.photograph_id = 0
+    asset.photograph_resource_id = ''
+    asset.usage_count = Math.max(0, (Number(asset.usage_count) || 0) - 1)
+    message.value = 'Photograph resource removed; media retained.'
   } catch (caught) {
     error.value = caught.message
   }
@@ -161,13 +186,14 @@ onMounted(load)
             <small>{{ asset.color_profile || 'unprofiled' }} · {{ asset.sources?.length || 0 }} responsive derivative{{ asset.sources?.length === 1 ? '' : 's' }}</small>
             <small v-if="asset.sha256" :title="asset.sha256">sha256 {{ asset.sha256.slice(0, 16) }}…</small>
             <small>{{ asset.usage_count }} use{{ asset.usage_count === 1 ? '' : 's' }}</small>
+            <small v-if="asset.photograph_id">photograph resource · {{ asset.photograph_resource_id }}</small>
             <nav v-if="usageProjects(asset).length" class="media-usage-links" aria-label="Projects using this image"><span>used by</span><a v-for="project in usageProjects(asset)" :key="project.id" :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a></nav>
             <template v-if="asset.editing">
               <label>title<input v-model="asset.draftTitle"></label>
               <label>alt text<textarea v-model="asset.draftAlt" rows="3"></textarea></label>
               <div class="editor-actions"><button type="button" @click="save(asset)">save</button><button type="button" @click="asset.editing = false">cancel</button></div>
             </template>
-            <div v-else class="editor-actions"><button type="button" @click="asset.editing = true">edit metadata</button><label class="html-button media-replace-button">replace file<input class="visually-hidden" type="file" :accept="replacementAccept(asset)" :disabled="replacingID !== null" @change="replaceFile($event, asset)"></label><button type="button" :disabled="asset.usage_count > 0" @click="remove(asset)">delete unused</button></div>
+            <div v-else class="editor-actions"><button type="button" @click="asset.editing = true">edit metadata</button><button v-if="!asset.photograph_id" type="button" @click="createPhotograph(asset)">create photograph</button><button v-else type="button" @click="removePhotograph(asset)">remove photograph</button><label class="html-button media-replace-button">replace file<input class="visually-hidden" type="file" :accept="replacementAccept(asset)" :disabled="replacingID !== null" @change="replaceFile($event, asset)"></label><button type="button" :disabled="asset.usage_count > 0" @click="remove(asset)">delete unused</button></div>
             <progress v-if="replacingID === asset.id" max="100" :value="progress"></progress>
           </div>
         </article>

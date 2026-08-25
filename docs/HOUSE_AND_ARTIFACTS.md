@@ -1,3 +1,5 @@
+> **Historical note:** This document records earlier implementation milestones. `new-internal.7` removes runtime compatibility behavior described here. Current canonical behavior is defined in `docs/CANONICAL_CUTOVER.md` and `docs/ARCHITECTURE.md`.
+
 # Editor, Artifact projects, and House
 
 ## Markdown and project publication

@@ -64,4 +64,4 @@ Validation performed for this revision:
 - Vue source-component validation across 40 components and 11 JavaScript modules
 - Markdown renderer and page-break checks
 
-A production Vite bundle requires installed npm dependencies. Run `npm ci && npm run build` in a networked development or CI environment before release when the bundle has not been regenerated locally.
+A production Vite bundle requires installed npm dependencies. Run `npm install --legacy-peer-deps --include=optional && npm run build` in a networked development or CI environment before release when the bundle has not been regenerated locally.

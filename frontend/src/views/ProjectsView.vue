@@ -18,7 +18,6 @@ const pages = ref(1)
 const total = ref(0)
 const featured = ref([])
 const featuredIntro = ref('')
-const featuredExhibition = ref(null)
 const layout = ref('classic')
 const layoutSaving = ref(false)
 const layoutOptions = [
@@ -38,7 +37,7 @@ const groupedProjects = computed(() => {
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(project)
   }
-  const preferred = ['Document', 'Collection', 'Artifact', 'Application']
+  const preferred = ['Document', 'Photographic', 'Artifact', 'Application']
   return [...groups.entries()]
     .sort(([a], [b]) => {
       const ai = preferred.indexOf(a)
@@ -56,7 +55,7 @@ async function load() {
   error.value = ''
   try {
     const [data, settingsData] = await Promise.all([
-      api(`/api/projects?type=Document,Collection,Artifact,Application&page=${page.value}&limit=8`),
+      api(`/api/projects?type=Document,Photographic,Artifact,Application&page=${page.value}&limit=8`),
       api('/api/settings'),
     ])
     projects.value = data.projects
@@ -64,7 +63,6 @@ async function load() {
     total.value = Number(data.total) || projects.value.length
     featured.value = (settingsData.featured_projects || []).filter((project) => project.type !== 'Article')
     featuredIntro.value = settingsData.settings?.intro || ''
-    featuredExhibition.value = settingsData.featured_exhibition || null
     layout.value = settingsData.settings?.project_index_layout || 'classic'
   } catch (caught) {
     error.value = caught.message
@@ -119,7 +117,7 @@ function openProjectThumbnail(project) {
     <header class="archive-index-header project-archive-header">
       <div>
         <h1>projects/</h1>
-        <p>visual archive of projects, collections, documents, artifacts, and applications.</p>
+        <p>visual archive of projects, documents, photographic works, artifacts, and applications.</p>
       </div>
       <div class="archive-index-meta">
         <span>{{ total }} {{ total === 1 ? 'work' : 'works' }}</span>
@@ -132,7 +130,7 @@ function openProjectThumbnail(project) {
       </div>
     </header>
 
-    <section v-if="featuredIntro || featured.length || featuredExhibition" class="featured-archive">
+    <section v-if="featuredIntro || featured.length" class="featured-archive">
       <p v-if="featuredIntro" class="featured-intro">{{ featuredIntro }}</p>
       <div v-if="featured.length" class="featured-project-grid">
         <article v-for="project in featured" :key="project.id">
@@ -140,7 +138,6 @@ function openProjectThumbnail(project) {
           <div><a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a><div class="project-description markdown-body" v-html="summaryHTML(project)"></div><ProjectResourceActions :project="project" :show-view="false" launch-label="launch application ↗" /></div>
         </article>
       </div>
-      <p v-if="featuredExhibition" class="featured-exhibition-link"><a :href="featuredExhibition.link_url" @click="routeClick($event, featuredExhibition.link_url)">featured exhibition / {{ featuredExhibition.title }}</a></p>
     </section>
 
     <template v-if="!loading">
@@ -161,7 +158,6 @@ function openProjectThumbnail(project) {
               <h2><a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a></h2>
               <i v-if="project.date_year">{{ project.date_year }}</i>
             </div>
-            <small v-if="project.group" class="project-group">{{ project.group }}</small>
             <div v-if="project.description" class="project-visual-description markdown-body" v-html="summaryHTML(project)"></div>
             <div class="project-resource-actions"><ProjectResourceActions :project="project" /></div>
           </div>
@@ -174,7 +170,6 @@ function openProjectThumbnail(project) {
             <img :src="thumbnailURL(project)" :srcset="project.thumbnail_image?.srcset || null" sizes="128px" :alt="project.thumbnail_image?.alt_text || project.title" :style="{ objectPosition: `${project.thumbnail_image?.focal_x || 50}% ${project.thumbnail_image?.focal_y || 50}%` }">
           </button>
           <div class="project-index-copy">
-            <small v-if="project.group" class="project-group">{{ project.group }}</small>
             <div class="project-heading">
               <a :href="project.link_url" @click="routeClick($event, project.link_url)"><u>{{ project.title }}</u></a>
               <i v-if="project.date_year">{{ project.date_year }}</i>
@@ -206,7 +201,6 @@ function openProjectThumbnail(project) {
           <span class="project-type-mark" :class="typeClass(project)">{{ project.type }}</span>
           <div class="project-ledger-main">
             <a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a>
-            <small v-if="project.group">{{ project.group }}</small>
             <div v-if="project.description" class="markdown-body" v-html="summaryHTML(project)"></div>
             <ProjectResourceActions :project="project" :show-view="false" />
           </div>
@@ -238,7 +232,6 @@ function openProjectThumbnail(project) {
           <div class="project-catalogue-copy">
             <div><span class="project-type-mark" :class="typeClass(project)">{{ project.type }}</span><i v-if="project.date_year">{{ project.date_year }}</i></div>
             <h2><a :href="project.link_url" @click="routeClick($event, project.link_url)">{{ project.title }}</a></h2>
-            <small v-if="project.group">{{ project.group }}</small>
             <div v-if="project.description" class="markdown-body" v-html="summaryHTML(project)"></div>
             <div class="project-resource-actions"><ProjectResourceActions :project="project" /></div>
           </div>

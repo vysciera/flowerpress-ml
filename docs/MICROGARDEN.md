@@ -18,6 +18,18 @@ The image also includes an OCI `HEALTHCHECK`, so a runtime that honors image hea
 
 `/healthz` is deliberately lightweight and reports process health plus the built application version and commit. `/readyz` verifies the database and writable storage. It returns `503` during archive restoration and as soon as graceful shutdown begins, allowing the ingress layer to stop routing new work before the process exits.
 
+## Container ZIP release
+
+Current Microgarden/Microflower releases can build Flowerpress directly from a source ZIP; a registry is not required. The repository includes a clean packaging target:
+
+```sh
+make microgarden-zip
+```
+
+The resulting `dist/flowerpress-microgarden.zip` keeps `Dockerfile` at the archive root and deliberately omits `.env`, runtime `data`, `frontend/node_modules`, generated frontend output, macOS metadata, logs, and nested ZIP files. Upload it as a **container ZIP** release rather than a static ZIP release.
+
+The host Docker build needs outbound access to fetch the pinned Node, Go, and Alpine base images plus npm packages. Microflower should then route and health-gate the candidate using the runtime contract below.
+
 ## Required environment
 
 ```dotenv

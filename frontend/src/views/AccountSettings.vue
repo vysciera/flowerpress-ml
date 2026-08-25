@@ -41,10 +41,10 @@ async function saveRevisionRetention() {
     const data = await api('/api/account/revision-retention', {
       method: 'PUT',
       body: JSON.stringify({ days }),
+      successMessage: 'setting saved',
     })
     revisionRetentionDays.value = data.days
     revisionMaxPerResource.value = data.max_per_resource || 50
-    message.value = data.message || 'revision retention updated'
   } catch (caught) {
     error.value = caught.message
   }
@@ -56,9 +56,9 @@ async function updateUsername() {
     const data = await api('/api/account/username', {
       method: 'PUT',
       body: JSON.stringify({ username: username.value, current_password: forms.usernamePassword }),
+      successMessage: 'username saved',
     })
     setUser(data.user)
-    message.value = 'username updated'
     forms.usernamePassword = ''
   } catch (caught) {
     error.value = caught.message
@@ -70,8 +70,8 @@ async function updatePassword() {
     await api('/api/account/password', {
       method: 'PUT',
       body: JSON.stringify({ current_password: forms.currentPassword, password: forms.password, password_confirmation: forms.confirmation }),
+      successMessage: 'password saved',
     })
-    message.value = 'password updated'
     forms.currentPassword = ''
     forms.password = ''
     forms.confirmation = ''

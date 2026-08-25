@@ -1,4 +1,5 @@
 import { beginOperation, endOperation, updateOperation } from '../state/operation.js'
+import { showNotice } from '../state/notice.js'
 
 let unauthorizedHandler = null
 
@@ -17,11 +18,13 @@ function authenticationExpired() {
 }
 
 export async function api(path, options = {}) {
-  const { busy = false, busyMessage = 'uploading and saving...', ...fetchOptions } = options
-  const operationID = busy ? beginOperation(busyMessage) : 0
+  const { busy, busyMessage = 'saving changes...', successMessage = '', flashErrors = true, ...fetchOptions } = options
   const request = { credentials: 'same-origin', ...fetchOptions }
   request.headers = new Headers(fetchOptions.headers || {})
   const method = (request.method || 'GET').toUpperCase()
+  const mutation = !['GET', 'HEAD', 'OPTIONS'].includes(method)
+  const showBusy = busy === true || (busy !== false && mutation)
+  const operationID = showBusy ? beginOperation(busyMessage) : 0
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
     request.headers.set('X-CSRF-Token', cookie('neworigami_csrf'))
   }
@@ -49,13 +52,17 @@ export async function api(path, options = {}) {
       throw error
     }
     if (operationID) updateOperation(operationID, 100)
+    if (successMessage) showNotice(successMessage)
     return body
+  } catch (error) {
+    if (mutation && flashErrors) showNotice(error?.message || 'action failed', 'error')
+    throw error
   } finally {
     if (operationID) endOperation(operationID)
   }
 }
 
-export function apiUpload(path, { method = 'POST', body, onProgress, busyMessage = 'uploading and saving...' } = {}) {
+export function apiUpload(path, { method = 'POST', body, onProgress, busyMessage = 'uploading and saving...', successMessage = '', flashErrors = true } = {}) {
   const operationID = beginOperation(busyMessage)
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
@@ -73,6 +80,7 @@ export function apiUpload(path, { method = 'POST', body, onProgress, busyMessage
       const error = new Error('connection lost. please try again.')
       error.status = 0
       endOperation(operationID)
+      if (flashErrors) showNotice(error.message, 'error')
       reject(error)
     }
     xhr.onload = () => {
@@ -86,6 +94,7 @@ export function apiUpload(path, { method = 'POST', body, onProgress, busyMessage
         onProgress?.(100)
         updateOperation(operationID, 100)
         endOperation(operationID)
+        if (successMessage) showNotice(successMessage)
         resolve(payload)
         return
       }
@@ -94,6 +103,7 @@ export function apiUpload(path, { method = 'POST', body, onProgress, busyMessage
       error.status = xhr.status
       error.data = payload
       endOperation(operationID)
+      if (flashErrors) showNotice(error.message, 'error')
       reject(error)
     }
     xhr.send(body)

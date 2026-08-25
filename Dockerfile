@@ -1,30 +1,33 @@
-ARG NODE_IMAGE=node:24.16.0-alpine3.24
-ARG GO_IMAGE=golang:1.26.5-alpine3.24
-ARG RUNTIME_IMAGE=alpine:3.24.1
+FROM node:24.16.0-alpine3.24 AS frontend-build
+WORKDIR /src
+COPY Makefile ./Makefile
 
-FROM ${NODE_IMAGE} AS frontend-build
 WORKDIR /src/frontend
 COPY frontend/package*.json ./
-RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+# The committed lock was produced on macOS and omits two optional WASM fallback
+# package records that npm 11's Linux `npm ci` insists on validating. `npm install`
+# preserves the locked versions that are present while repairing those optional records
+# in this disposable build stage.
+RUN npm install --legacy-peer-deps --include=optional --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run check && npm run build
 
-FROM ${GO_IMAGE} AS backend-build
+FROM golang:1.26.5-alpine3.24 AS backend-build
 RUN apk add --no-cache build-base sqlite-dev
 WORKDIR /src/backend
 COPY backend/go.mod ./
 COPY backend/ ./
 RUN rm -rf cmd/server/webdist && mkdir -p cmd/server/webdist
 COPY --from=frontend-build /src/frontend/dist/ ./cmd/server/webdist/
-ARG VERSION=dev
+ARG VERSION=0.7.2
 ARG COMMIT=unknown
 RUN CGO_ENABLED=1 go test ./... \
  && CGO_ENABLED=1 go build -trimpath \
     -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
     -o /out/neworigami ./cmd/server
 
-FROM ${RUNTIME_IMAGE}
-ARG VERSION=dev
+FROM alpine:3.24.1
+ARG VERSION=0.7.2
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 LABEL org.opencontainers.image.title="neworigami" \

@@ -1,16 +1,64 @@
-# JSON-to-SQLite migration
+# Migration to canonical v7
 
-The application now uses `data/neworigami.sqlite`.
+Flowerpress v7 does not perform legacy migration during startup. Existing data must cross the compatibility boundary explicitly before the v7 server is started.
 
-When startup finds `data/database.json` and no SQLite database, it:
+## Existing SQLite installation
 
-1. opens and normalizes the JSON state;
-2. creates SQLite with WAL, foreign keys, full synchronous writes, and schema version 1;
-3. commits the complete state transactionally;
-4. renames the source to `database.json.migrated`.
+Stop the application and run:
 
-Keep the migrated JSON file until a verified SQLite snapshot and a restore test have succeeded. Upload paths remain unchanged.
+```sh
+neworigami migrate /app/data/neworigami.sqlite
+```
 
-For a container deployment, place the legacy `database.json` and existing `uploads/` directory in the persistent data volume before first startup. Do not start two migrators concurrently.
+The migration command:
 
-Sessions require a fresh login after migration. Existing project routes, historical aliases, media paths, exhibitions, revisions, audit entries, and garden browser data remain compatible.
+1. opens the historical SQLite database without starting the Flowerpress Store;
+2. creates a timestamped `*.pre-v7-*` SQLite backup;
+3. reads historical relational or `app_state` representations through migration-only decoders;
+4. converts them to the canonical Resource/publication/composition vocabulary;
+5. rebuilds the relational database as schema v7 with storage marker `canonical-v7`;
+6. removes `app_state`;
+7. validates canonical payload vocabulary, ontology integrity, and SQLite integrity.
+
+If the migration fails, do not start v7 against the source. Restore the pre-v7 backup if the failed conversion changed the working file.
+
+## Legacy JSON database
+
+For an installation whose source is still `database.json`:
+
+```sh
+neworigami migrate /app/data/database.json
+```
+
+The JSON source is retained. A canonical `neworigami.sqlite` is created beside the historical `database.json`, matching the v7 server's default database path.
+
+## Content archives
+
+Runtime restore accepts content-export v12 only.
+
+Convert v8-v11 exports with:
+
+```sh
+neworigami migrate-archive old-export.json canonical-export.json
+```
+
+For exports older than v8, use Flowerpress 6.2 to restore and re-export first. v7 intentionally has no runtime parser for those historical archive structures.
+
+## Data transformations
+
+The explicit migration boundary converts, where present:
+
+- Collection Projects to Photographic Projects;
+- Project `group` values to canonical owner Collections and memberships;
+- legacy `status` values to lifecycle/visibility publication state;
+- `sequence` to `slideshow`;
+- `spreads`, `essay`, and `interspersed` to `vertical`;
+- legacy relationship names to the canonical relationship vocabulary;
+- `/project-id/N` and numeric internal Project references to canonical resource routes/names;
+- old spread/note metadata to current composition metadata;
+- `project:N`/`exhibition:N` House identities to Resource IDs;
+- historical Project revisions and published Project snapshots to the same canonical Project vocabulary.
+
+After conversion these representations are not retained as compatibility mirrors.
+
+See `docs/CANONICAL_CUTOVER.md` for the complete v7 boundary and rollback rules.

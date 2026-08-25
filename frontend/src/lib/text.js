@@ -26,7 +26,8 @@ function splitCells(line) {
 function preprocessInternalLinks(value) {
   return String(value || '').replace(/\[\[project:([^\]|]+)(?:\|([^\]]+))?\]\]/gi, (_match, target, label) => {
     const cleanTarget = String(target).trim()
-    const href = /^\d+$/.test(cleanTarget) ? `/project-id/${cleanTarget}` : `/projects/${encodeURIComponent(cleanTarget)}`
+    if (!/[a-z]/i.test(cleanTarget) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(cleanTarget)) return _match
+    const href = `/projects/${encodeURIComponent(cleanTarget)}`
     return `[${String(label || cleanTarget).trim()}](${href})`
   }).replace(/\[\[image:([^\]|]+)(?:\|([^\]]+))?\]\]/gi, (_match, target, label) => {
     const cleanTarget = String(target).trim()
@@ -90,12 +91,32 @@ function articleImageHTML(image, requestedID = '') {
   if (!src || src === '#') return ''
   const alt = image.alt_text || image.title || 'Article image'
   const captionParts = []
-  if (image.title) captionParts.push(`<strong>${inlineMarkdown(image.title)}</strong>`)
-  if (image.date) captionParts.push(`<i>${inlineMarkdown(image.date)}</i>`)
   if (image.description) captionParts.push(`<span>${inlineMarkdown(image.description)}</span>`)
   const focalX = Number(image.focal_x) > 0 && Number(image.focal_x) <= 100 ? Number(image.focal_x) : 50
   const focalY = Number(image.focal_y) > 0 && Number(image.focal_y) <= 100 ? Number(image.focal_y) : 50
-  return `<figure${id ? ` id="image-${escapeHTML(id)}"` : ''} class="article-inline-image article-inline-image--${layout}"><img src="${escapeHTML(src)}" alt="${escapeHTML(alt)}" loading="lazy" style="object-position:${focalX}% ${focalY}%">${captionParts.length ? `<figcaption>${captionParts.join('')}</figcaption>` : ''}</figure>`
+  return `<figure${id ? ` id="image-${escapeHTML(id)}"` : ''} class="article-inline-image article-inline-image--${layout}"><button type="button" class="article-inline-image-inspect" data-article-image-id="${escapeHTML(id)}"><img src="${escapeHTML(src)}" alt="${escapeHTML(alt)}" loading="lazy" style="object-position:${focalX}% ${focalY}%"></button>${captionParts.length ? `<figcaption>${captionParts.join('')}</figcaption>` : ''}</figure>`
+}
+
+function articleSpreadHTML(spread, options = {}) {
+  if (!spread) return ''
+  const id = String(spread.id || spread.key || '').trim()
+  const images = Array.isArray(spread.images) ? spread.images : []
+  if (!images.length) return ''
+  const stage = images.map((image, index) => {
+    const rawSrc = image.preview || image.poster_url || image.url || ''
+    const src = /^blob:/i.test(rawSrc) ? rawSrc : safeURL(rawSrc)
+    if (!src || src === '#') return ''
+    const alt = image.alt_text || image.title || `Spread photograph ${index + 1}`
+    const focalX = Number(image.focal_x) >= 0 && Number(image.focal_x) <= 100 ? Number(image.focal_x) : 50
+    const focalY = Number(image.focal_y) >= 0 && Number(image.focal_y) <= 100 ? Number(image.focal_y) : 50
+    const width = ['small', 'medium', 'large', 'full'].includes(String(image.display_width || '').toLowerCase()) ? String(image.display_width).toLowerCase() : 'large'
+    const imageID = String(image.id || '').trim()
+    return `<figure class="article-spread-image width-${width}"><button type="button" class="article-spread-image-inspect" data-article-image-id="${escapeHTML(imageID)}"><img src="${escapeHTML(src)}" alt="${escapeHTML(alt)}" loading="lazy" style="object-position:${focalX}% ${focalY}%"></button></figure>`
+  }).join('')
+  if (!stage) return ''
+  const note = String(spread.note || '').trim()
+  const noteHTML = note ? `<div class="article-spread-prose markdown-body">${renderBlocks(note.replace(/\r\n?/g, '\n').split('\n'), {}, new Map(), options)}</div>` : ''
+  return `<section${id ? ` id="spread-${escapeHTML(id)}"` : ''} class="article-inline-spread count-${Math.min(images.length, 4)}"><div class="article-inline-spread-stage">${stage}</div>${noteHTML}</section>`
 }
 
 function renderBlocks(lines, footnotes, headingCounts, options = {}) {
@@ -103,7 +124,35 @@ function renderBlocks(lines, footnotes, headingCounts, options = {}) {
   let index = 0
   while (index < lines.length) {
     const line = lines[index]
-    if (/^\s*$/.test(line)) { index += 1; continue }
+    if (/^\s*$/.test(line)) {
+      let blankCount = 0
+      while (index < lines.length && /^\s*$/.test(lines[index])) { blankCount += 1; index += 1 }
+      // One blank line is the normal Markdown paragraph separator. Preserve
+      // additional intentional empty lines as visible vertical space.
+      for (let extra = 1; extra < blankCount; extra += 1) output.push('<div class="markdown-blank-line" aria-hidden="true"></div>')
+      continue
+    }
+
+    const spreadStart = line.match(/^\s*:::\s*start-spread\s*$/i)
+    if (spreadStart) {
+      const spreadImages = []
+      const prose = []
+      index += 1
+      while (index < lines.length && !/^\s*:::\s*end-spread\s*$/i.test(lines[index])) {
+        const member = lines[index].match(/^\s*:::\s*image\s+([A-Za-z0-9._:-]+)\s*$/i)
+        if (member && spreadImages.length < 3) {
+          const image = (options.images || []).find((item) => String(item.id) === member[1])
+          if (image) spreadImages.push(image)
+        } else if (!/^\s*$/.test(lines[index])) {
+          prose.push(lines[index])
+        }
+        index += 1
+      }
+      if (index < lines.length) index += 1
+      const html = articleSpreadHTML({ id: '', images: spreadImages, note: prose.join('\n') }, options)
+      if (html) output.push(html)
+      continue
+    }
 
     const imageDirective = line.match(/^\s*:::\s*image\s+([A-Za-z0-9._:-]+)\s*$/i)
     if (imageDirective) {
@@ -200,7 +249,7 @@ function renderBlocks(lines, footnotes, headingCounts, options = {}) {
     const paragraph = []
     while (index < lines.length && !/^\s*$/.test(lines[index]) && (paragraph.length === 0 || !isBlockStart(lines, index))) paragraph.push(lines[index++])
     if (!paragraph.length) { paragraph.push(lines[index++]) }
-    output.push(`<p>${inlineMarkdown(paragraph.join('\n').replace(/(?<!  )\n/g, ' '), footnotes)}</p>`)
+    output.push(`<p>${paragraph.map((part) => inlineMarkdown(part, footnotes)).join('<br>')}</p>`)
   }
   return output.join('')
 }
@@ -248,4 +297,19 @@ export function markdownStats(value) {
 
 export function articleImageReferences(value) {
   return [...String(value || '').matchAll(/^\s*:::\s*image\s+([A-Za-z0-9._:-]+)\s*$/gim)].map((match) => match[1])
+}
+
+export function articleSpreadReferences(value) {
+  return [...String(value || '').matchAll(/^\s*:::\s*spread\s+([A-Za-z0-9._:-]+)\s*$/gim)].map((match) => match[1])
+}
+
+export function articleSpreadBlocks(value) {
+  const blocks = []
+  const source = String(value || '').replace(/\r\n?/g, '\n')
+  const pattern = /^\s*:::\s*start-spread\s*$([\s\S]*?)^\s*:::\s*end-spread\s*$/gim
+  for (const match of source.matchAll(pattern)) {
+    const ids = [...match[1].matchAll(/^\s*:::\s*image\s+([A-Za-z0-9._:-]+)\s*$/gim)].map((item) => item[1]).slice(0, 3)
+    if (ids.length) blocks.push(ids)
+  }
+  return blocks
 }

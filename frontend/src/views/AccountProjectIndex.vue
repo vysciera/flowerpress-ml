@@ -3,36 +3,63 @@ import { computed, onMounted, ref, watch } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api } from '../lib/api.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
+import { projectPublicationLabel } from '../lib/resources.js'
 import { route, routeClick } from '../state/router.js'
 
 const projects = ref([])
 const error = ref('')
 const loading = ref(true)
 const articleOnly = computed(() => route.path === '/account/articles')
-const legacyStatus = computed(() => route.path === '/account/unlisted' ? 'Unlisted' : route.path === '/account/archived' ? 'Archived' : '')
-const status = computed(() => new URLSearchParams(route.search).get('status') || legacyStatus.value)
-const statusLabel = computed(() => status.value ? status.value.toLowerCase() : '')
 const resourceLabel = computed(() => articleOnly.value ? 'articles' : 'projects')
 const basePath = computed(() => articleOnly.value ? '/account/articles' : '/account/projects')
+
+function canonicalFilter() {
+  const params = new URLSearchParams(route.search)
+  let lifecycle = params.get('lifecycle') || ''
+  let visibility = params.get('visibility') || ''
+  let scheduled = params.get('scheduled') || ''
+  if (!lifecycle && !visibility && !scheduled) {
+    if (route.path === '/account/drafts') { lifecycle = 'draft'; scheduled = 'false' }
+    if (route.path === '/account/scheduled') { lifecycle = 'draft'; scheduled = 'true' }
+    if (route.path === '/account/unlisted') { lifecycle = 'published'; visibility = 'unlisted' }
+    if (route.path === '/account/archived') lifecycle = 'archived'
+  }
+  let category = ''
+  if (lifecycle === 'archived') category = 'Archived'
+  else if (lifecycle === 'draft' && scheduled === 'true') category = 'Scheduled'
+  else if (lifecycle === 'draft') category = 'Draft'
+  else if (lifecycle === 'published' && visibility === 'unlisted') category = 'Unlisted'
+  else if (lifecycle === 'published' && visibility === 'private') category = 'Private'
+  else if (lifecycle === 'published' && visibility === 'public') category = 'Published'
+  return { lifecycle, visibility, scheduled, category }
+}
+
+const publicationFilter = computed(canonicalFilter)
+const statusLabel = computed(() => publicationFilter.value.category.toLowerCase())
 const heading = computed(() => `account / ${resourceLabel.value}${statusLabel.value ? ` / ${statusLabel.value}` : ''}`)
 const description = computed(() => {
-  if (status.value === 'Draft') return `${articleOnly.value ? 'Articles' : 'Projects'} still in progress and not publicly listed.`
-  if (status.value === 'Archived') return `${articleOnly.value ? 'Articles' : 'Projects'} retained outside the active public index.`
-  if (status.value === 'Unlisted') return `Direct-link ${resourceLabel.value} omitted from the public index.`
-  if (status.value === 'Scheduled') return `${articleOnly.value ? 'Articles' : 'Projects'} waiting for their scheduled publication time.`
+  const category = publicationFilter.value.category
+  if (category === 'Draft') return `${articleOnly.value ? 'Articles' : 'Projects'} still in progress with no future publication transition.`
+  if (category === 'Archived') return `${articleOnly.value ? 'Articles' : 'Projects'} retained outside the active public index.`
+  if (category === 'Unlisted') return `Direct-link ${resourceLabel.value} omitted from normal discovery.`
+  if (category === 'Private') return `Published ${resourceLabel.value} restricted to owner or review access.`
+  if (category === 'Scheduled') return `${articleOnly.value ? 'Articles' : 'Projects'} waiting for their persisted publication transition.`
   return articleOnly.value
-    ? 'Article resources, publication state, route, and edit action.'
-    : 'Documents, collections, artifacts, and applications, publication state, route, and edit action.'
+    ? 'Article resources, lifecycle, visibility, route, and edit action.'
+    : 'Documents, photographic projects, artifacts, and applications, lifecycle, visibility, route, and edit action.'
 })
 
 async function load() {
   loading.value = true
   error.value = ''
-  const statusQuery = status.value ? `&status=${encodeURIComponent(status.value)}` : ''
-  const type = articleOnly.value ? '' : '&type=Document,Collection,Artifact,Application'
+  const filters = new URLSearchParams({ admin: '1', limit: '100' })
+  if (publicationFilter.value.lifecycle) filters.set('lifecycle', publicationFilter.value.lifecycle)
+  if (publicationFilter.value.visibility) filters.set('visibility', publicationFilter.value.visibility)
+  if (publicationFilter.value.scheduled) filters.set('scheduled', publicationFilter.value.scheduled)
+  if (!articleOnly.value) filters.set('type', 'Document,Photographic,Artifact,Application')
   const endpoint = articleOnly.value ? '/api/articles' : '/api/projects'
   try {
-    const data = await api(`${endpoint}?admin=1&limit=100${statusQuery}${type}`)
+    const data = await api(`${endpoint}?${filters.toString()}`)
     projects.value = data.projects || []
   } catch (caught) {
     error.value = caught.message
@@ -50,7 +77,7 @@ onMounted(load)
     <header class="account-page-header">
       <div><h1>{{ heading }}</h1><p>{{ description }}</p></div>
       <div class="page-link-group">
-        <a v-if="status" :href="basePath" @click="routeClick($event, basePath)">all {{ resourceLabel }}</a>
+        <a v-if="publicationFilter.category" :href="basePath" @click="routeClick($event, basePath)">all {{ resourceLabel }}</a>
         <a href="/account" @click="routeClick($event, '/account')">← dashboard</a>
       </div>
     </header>
@@ -64,7 +91,7 @@ onMounted(load)
           <small>{{ project.link_url }}</small>
         </div>
         <span class="project-type-mark" :class="`project-type-mark--${project.type.toLowerCase()}`">{{ project.type }}</span>
-        <span>{{ project.status }}</span>
+        <span>{{ projectPublicationLabel(project) }}</span>
         <i>{{ project.date_year || '—' }}</i>
         <a class="owner-project-edit" :href="project.edit_url" @click="routeClick($event, project.edit_url)">edit</a>
       </article>

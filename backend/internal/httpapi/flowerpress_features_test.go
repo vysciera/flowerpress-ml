@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,15 +13,14 @@ import (
 )
 
 func TestArtifactHouseTopology(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	body, kind := multipartBody(t, map[string][]string{
 		"title":       {"Recovered object"},
 		"description": {"An **artifact** description."},
 		"type":        {"Artifact"},
-		"status":      {"Published"},
+		"lifecycle":   {"published"}, "visibility": {"public"},
 	}, []multipartTestFile{{Field: "images", Filename: "artifact.png", Contents: tinyPNG()}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", kind)
@@ -53,7 +53,7 @@ func TestArtifactHouseTopology(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&house); err != nil {
 		t.Fatal(err)
 	}
-	artifactID := fmt.Sprintf("project:%d", created.Project.ID)
+	artifactID := fmt.Sprintf("resource:project:%d", created.Project.ID)
 	foundCenter := false
 	foundArtifact := false
 	foundSatellite := false
@@ -78,23 +78,22 @@ func TestArtifactHouseTopology(t *testing.T) {
 }
 
 func TestDraftMayBeEmptyButPublishedArticleNeedsContent(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	for _, test := range []struct {
 		name       string
-		status     string
+		lifecycle  string
+		visibility string
 		wantStatus int
 	}{
-		{name: "empty draft", status: "Draft", wantStatus: http.StatusCreated},
-		{name: "empty published article", status: "Published", wantStatus: http.StatusUnprocessableEntity},
+		{name: "empty draft", lifecycle: "draft", visibility: "private", wantStatus: http.StatusCreated},
+		{name: "empty published article", lifecycle: "published", visibility: "public", wantStatus: http.StatusUnprocessableEntity},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			body, kind := multipartBody(t, map[string][]string{
-				"title":  {test.name},
-				"type":   {"Article"},
-				"status": {test.status},
+				"title": {test.name}, "type": {"Article"},
+				"lifecycle": {test.lifecycle}, "visibility": {test.visibility},
 			}, nil)
 			req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 			req.Header.Set("Content-Type", kind)
@@ -112,14 +111,13 @@ func TestDraftMayBeEmptyButPublishedArticleNeedsContent(t *testing.T) {
 }
 
 func TestBacklinkVisibilityIsAuthorControlled(t *testing.T) {
-	server, ownerClient, csrf := newTestServer(t)
+	server, ownerClient, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, ownerClient, csrf)
 
 	body, kind := multipartBody(t, map[string][]string{
-		"title":          {"Hidden references"},
-		"type":           {"Article"},
-		"status":         {"Published"},
+		"title":     {"Hidden references"},
+		"type":      {"Article"},
+		"lifecycle": {"published"}, "visibility": {"public"},
 		"text":           {"Primary body."},
 		"hide_backlinks": {"true"},
 	}, nil)
@@ -132,8 +130,8 @@ func TestBacklinkVisibilityIsAuthorControlled(t *testing.T) {
 	}
 	var primary struct {
 		Project struct {
-			ID      int64  `json:"id"`
-			LinkURL string `json:"link_url"`
+			ResourceName string `json:"resource_name"`
+			LinkURL      string `json:"link_url"`
 		} `json:"project"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&primary); err != nil {
@@ -142,10 +140,10 @@ func TestBacklinkVisibilityIsAuthorControlled(t *testing.T) {
 	res.Body.Close()
 
 	body, kind = multipartBody(t, map[string][]string{
-		"title":  {"Referencing article"},
-		"type":   {"Article"},
-		"status": {"Published"},
-		"text":   {fmt.Sprintf("See [[project:%d|Hidden references]].", primary.Project.ID)},
+		"title":     {"Referencing article"},
+		"type":      {"Article"},
+		"lifecycle": {"published"}, "visibility": {"public"},
+		"text": {fmt.Sprintf("See [[project:%s|Hidden references]].", primary.Project.ResourceName)},
 	}, nil)
 	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", kind)
@@ -192,14 +190,13 @@ func TestBacklinkVisibilityIsAuthorControlled(t *testing.T) {
 }
 
 func TestArtifactMediaRulesAndUntitledDefault(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	body, kind := multipartBody(t, map[string][]string{
-		"title":           {""},
-		"type":            {"Artifact"},
-		"status":          {"Draft"},
+		"title":     {""},
+		"type":      {"Artifact"},
+		"lifecycle": {"draft"}, "visibility": {"private"},
 		"artifact_layout": {"Stacked"},
 	}, nil)
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
@@ -230,9 +227,9 @@ func TestArtifactMediaRulesAndUntitledDefault(t *testing.T) {
 	}
 
 	body, kind = multipartBody(t, map[string][]string{
-		"title":  {"mixed artifact"},
-		"type":   {"Artifact"},
-		"status": {"Published"},
+		"title":     {"mixed artifact"},
+		"type":      {"Artifact"},
+		"lifecycle": {"published"}, "visibility": {"public"},
 	}, []multipartTestFile{
 		{Field: "images", Filename: "image.png", Contents: tinyPNG()},
 		{Field: "assets", Filename: "notes.txt", Contents: []byte("artifact notes\n")},
@@ -251,12 +248,11 @@ func TestArtifactMediaRulesAndUntitledDefault(t *testing.T) {
 }
 
 func TestArtifactSubtypeValidation(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	body, kind := multipartBody(t, map[string][]string{
-		"title": {"audio object"}, "type": {"Artifact"}, "status": {"Published"}, "artifact_subtype": {"audio"},
+		"title": {"audio object"}, "type": {"Artifact"}, "lifecycle": {"published"}, "visibility": {"public"}, "artifact_subtype": {"audio"},
 	}, []multipartTestFile{{Field: "assets", Filename: "notes.txt", Contents: []byte("not audio")}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", kind)
@@ -272,15 +268,14 @@ func TestArtifactSubtypeValidation(t *testing.T) {
 }
 
 func TestHouseNodeSettingsAndAssociationVisibility(t *testing.T) {
-	server, ownerClient, csrf := newTestServer(t)
+	server, ownerClient, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, ownerClient, csrf)
 
 	body, kind := multipartBody(t, map[string][]string{
-		"title":  {"House article"},
-		"type":   {"Article"},
-		"status": {"Published"},
-		"text":   {"Body."},
+		"title":     {"House article"},
+		"type":      {"Article"},
+		"lifecycle": {"published"}, "visibility": {"public"},
+		"text": {"Body."},
 	}, nil)
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", kind)
@@ -299,9 +294,9 @@ func TestHouseNodeSettingsAndAssociationVisibility(t *testing.T) {
 	}
 	res.Body.Close()
 
-	projectNodeID := fmt.Sprintf("project:%d", created.Project.ID)
+	projectNodeID := fmt.Sprintf("resource:project:%d", created.Project.ID)
 	edgeID := topologyEdgeID("flowerpress", projectNodeID, "house-member")
-	payload := fmt.Sprintf(`{"node":{"node_id":%q,"label":"house study","comment":"visitor note","hide_associations":true},"edges":[{"edge_id":%q,"hidden":true}]}`, projectNodeID, edgeID)
+	payload := fmt.Sprintf(`{"node":{"node_id":%q,"label":"house study","override_label":true,"comment":"visitor note","hide_associations":true},"edges":[{"edge_id":%q,"hidden":true}]}`, projectNodeID, edgeID)
 	req, _ = http.NewRequest(http.MethodPut, server.URL+"/api/account/house", strings.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-CSRF-Token", csrf)
@@ -342,14 +337,13 @@ func TestHouseNodeSettingsAndAssociationVisibility(t *testing.T) {
 }
 
 func TestHouseBinarySystemIsDestroyedWhenMemberLeavesPublicTopology(t *testing.T) {
-	server, ownerClient, csrf := newTestServer(t)
+	server, ownerClient, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, ownerClient, csrf)
 
 	createArtifact := func(title, slug string) store.PublicProject {
 		t.Helper()
 		body, kind := multipartBody(t, map[string][]string{
-			"title": {title}, "slug": {slug}, "type": {"Artifact"}, "status": {"Published"}, "artifact_subtype": {"image"},
+			"title": {title}, "slug": {slug}, "type": {"Artifact"}, "lifecycle": {"published"}, "visibility": {"public"}, "artifact_subtype": {"image"},
 		}, []multipartTestFile{{Field: "images", Filename: slug + ".png", Contents: tinyPNG()}})
 		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 		req.Header.Set("Content-Type", kind)
@@ -373,8 +367,8 @@ func TestHouseBinarySystemIsDestroyedWhenMemberLeavesPublicTopology(t *testing.T
 
 	left := createArtifact("Left member", "left-member")
 	right := createArtifact("Right member", "right-member")
-	leftID := fmt.Sprintf("project:%d", left.ID)
-	rightID := fmt.Sprintf("project:%d", right.ID)
+	leftID := fmt.Sprintf("resource:project:%d", left.ID)
+	rightID := fmt.Sprintf("resource:project:%d", right.ID)
 	binaryOrbit := func(nodeID, companionID string) store.HouseOrbitSetting {
 		return store.HouseOrbitSetting{
 			NodeID: nodeID, Mode: "binary", CompanionID: companionID, BinaryName: "temporary pair",
@@ -402,10 +396,10 @@ func TestHouseBinarySystemIsDestroyedWhenMemberLeavesPublicTopology(t *testing.T
 	res.Body.Close()
 
 	existingImages, _ := json.Marshal([]map[string]string{{
-		"url": right.Images[0].URL, "title": right.Images[0].Title, "description": right.Images[0].Description, "date": right.Images[0].Date,
+		"id": right.Images[0].ID, "title": right.Images[0].Title, "description": right.Images[0].Description, "date": right.Images[0].Date,
 	}})
 	updateBody, updateKind := multipartBody(t, map[string][]string{
-		"slug": {right.Slug}, "title": {right.Title}, "type": {"Artifact"}, "status": {"Archived"}, "artifact_subtype": {"image"},
+		"slug": {right.Slug}, "title": {right.Title}, "type": {"Artifact"}, "lifecycle": {"archived"}, "visibility": {"public"}, "artifact_subtype": {"image"},
 		"existing_images": {string(existingImages)}, "new_image_metadata": {"[]"},
 	}, nil)
 	req, _ = http.NewRequest(http.MethodPut, server.URL+"/api"+right.LinkURL, updateBody)
@@ -459,14 +453,13 @@ func TestHouseBinarySystemIsDestroyedWhenMemberLeavesPublicTopology(t *testing.T
 }
 
 func TestHouseDeduplicatesSharedImageNodes(t *testing.T) {
-	server, ownerClient, csrf := newTestServer(t)
+	server, ownerClient, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, ownerClient, csrf)
 
 	projectIDs := make([]string, 0, 2)
 	for _, title := range []string{"Shared image one", "Shared image two"} {
 		body, kind := multipartBody(t, map[string][]string{
-			"title": {title}, "type": {"Collection"}, "status": {"Published"}, "text": {"Body."},
+			"title": {title}, "type": {"Photographic"}, "lifecycle": {"published"}, "visibility": {"public"}, "text": {"Body."},
 		}, []multipartTestFile{{Field: "images", Filename: "shared.png", Contents: tinyPNG()}})
 		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 		req.Header.Set("Content-Type", kind)
@@ -487,7 +480,7 @@ func TestHouseDeduplicatesSharedImageNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		projectIDs = append(projectIDs, fmt.Sprintf("project:%d", payload.Project.ID))
+		projectIDs = append(projectIDs, fmt.Sprintf("resource:project:%d", payload.Project.ID))
 	}
 
 	publicClient := &http.Client{Transport: server.Client().Transport}
@@ -524,14 +517,13 @@ func TestHouseDeduplicatesSharedImageNodes(t *testing.T) {
 }
 
 func TestHouseDeduplicatesSharedFileNodes(t *testing.T) {
-	server, ownerClient, csrf := newTestServer(t)
+	server, ownerClient, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, ownerClient, csrf)
 
 	projectIDs := make([]string, 0, 2)
 	for _, title := range []string{"Shared file one", "Shared file two"} {
 		body, kind := multipartBody(t, map[string][]string{
-			"title": {title}, "type": {"Document"}, "status": {"Published"}, "text": {"Body."},
+			"title": {title}, "type": {"Document"}, "lifecycle": {"published"}, "visibility": {"public"}, "text": {"Body."},
 		}, []multipartTestFile{{Field: "assets", Filename: "shared.txt", Contents: []byte("the same shared file\n")}})
 		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 		req.Header.Set("Content-Type", kind)
@@ -552,7 +544,7 @@ func TestHouseDeduplicatesSharedFileNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		projectIDs = append(projectIDs, fmt.Sprintf("project:%d", payload.Project.ID))
+		projectIDs = append(projectIDs, fmt.Sprintf("resource:project:%d", payload.Project.ID))
 	}
 
 	publicClient := &http.Client{Transport: server.Client().Transport}
@@ -591,17 +583,16 @@ func TestHouseDeduplicatesSharedFileNodes(t *testing.T) {
 }
 
 func TestApplicationProjectBinding(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	body, kind := multipartBody(t, map[string][]string{
-		"title":              {"Flowers runtime"},
-		"slug":               {"flowers-runtime"},
-		"description":        {"A live Flowerpress application."},
-		"text":               {"Runtime notes and project context."},
-		"type":               {"Application"},
-		"status":             {"Published"},
+		"title":       {"Flowers runtime"},
+		"slug":        {"flowers-runtime"},
+		"description": {"A live Flowerpress application."},
+		"text":        {"Runtime notes and project context."},
+		"type":        {"Application"},
+		"lifecycle":   {"published"}, "visibility": {"public"},
 		"application_id":     {"flowers"},
 		"application_url":    {"https://flowers.example.test"},
 		"application_status": {"online"},
@@ -659,7 +650,7 @@ func TestApplicationProjectBinding(t *testing.T) {
 	}
 	foundApplication := false
 	for _, node := range house.Nodes {
-		if node.ID == fmt.Sprintf("project:%d", created.Project.ID) && node.Kind == "application" {
+		if node.ID == fmt.Sprintf("resource:project:%d", created.Project.ID) && node.Kind == "application" {
 			foundApplication = true
 			break
 		}
@@ -671,10 +662,10 @@ func TestApplicationProjectBinding(t *testing.T) {
 
 func TestApplicationProjectRejectsUnsafeURL(t *testing.T) {
 	values := map[string][]string{
-		"title":              {"Unsafe app"},
-		"text":               {"Context."},
-		"type":               {"Application"},
-		"status":             {"Published"},
+		"title":     {"Unsafe app"},
+		"text":      {"Context."},
+		"type":      {"Application"},
+		"lifecycle": {"published"}, "visibility": {"public"},
 		"application_url":    {"javascript:alert(1)"},
 		"application_status": {"online"},
 	}
@@ -687,5 +678,213 @@ func TestApplicationProjectRejectsUnsafeURL(t *testing.T) {
 	_, err := projectFromForm(r)
 	if err == nil || !strings.Contains(err.Error(), "absolute HTTP or HTTPS URL") {
 		t.Fatalf("unsafe application URL = %v", err)
+	}
+}
+
+func TestHouseUsesCanonicalManualResourceRelationships(t *testing.T) {
+	server, ownerClient, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	createProject := func(title string) store.PublicProject {
+		t.Helper()
+		body, kind := multipartBody(t, map[string][]string{
+			"title":       {title},
+			"description": {title + " description"},
+			"text":        {title + " body"},
+			"type":        {"Document"},
+			"lifecycle":   {"published"}, "visibility": {"public"},
+		}, nil)
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+		req.Header.Set("Content-Type", kind)
+		req.Header.Set("X-CSRF-Token", csrf)
+		res, err := ownerClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusCreated {
+			t.Fatalf("create %q = %d", title, res.StatusCode)
+		}
+		var response struct {
+			Project store.PublicProject `json:"project"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Project
+	}
+
+	first := createProject("First study")
+	second := createProject("Second study")
+	payload := fmt.Sprintf(`{"source_resource_id":%q,"target_resource_id":%q,"type":"companion_to"}`, first.ResourceID, second.ResourceID)
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/account/resource-relationships", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := ownerClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		defer res.Body.Close()
+		t.Fatalf("create companion relationship = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	publicClient := &http.Client{Transport: server.Client().Transport}
+	res, err = publicClient.Get(server.URL + "/api/house")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var house topologyResponse
+	if err := json.NewDecoder(res.Body).Decode(&house); err != nil {
+		t.Fatal(err)
+	}
+	sourceID := fmt.Sprintf("resource:project:%d", first.ID)
+	targetID := fmt.Sprintf("resource:project:%d", second.ID)
+	found := false
+	for _, edge := range house.Edges {
+		if edge.Source == sourceID && edge.Target == targetID && edge.Kind == "companion" && edge.Label == "companion to" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("canonical relationship missing from house: %#v", house.Edges)
+	}
+}
+
+func TestHouseRelationshipProjectionUsesPublishedWorkingCopySnapshot(t *testing.T) {
+	server, ownerClient, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	createProject := func(title, text string) store.PublicProject {
+		t.Helper()
+		body, kind := multipartBody(t, map[string][]string{
+			"title":       {title},
+			"description": {title + " description"},
+			"text":        {text},
+			"type":        {"Document"},
+			"lifecycle":   {"published"}, "visibility": {"public"},
+		}, nil)
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+		req.Header.Set("Content-Type", kind)
+		req.Header.Set("X-CSRF-Token", csrf)
+		res, err := ownerClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusCreated {
+			contents, _ := io.ReadAll(res.Body)
+			t.Fatalf("create %q = %d: %s", title, res.StatusCode, contents)
+		}
+		var response struct {
+			Project store.PublicProject `json:"project"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Project
+	}
+
+	publishedTarget := createProject("Published relation target", "Published target body.")
+	workingTarget := createProject("Working relation target", "Working target body.")
+	publishedKey := publishedTarget.Slug
+	if publishedKey == "" {
+		publishedKey = publishedTarget.ResourceName
+	}
+	workingKey := workingTarget.Slug
+	if workingKey == "" {
+		workingKey = workingTarget.ResourceName
+	}
+	source := createProject("Relationship source", fmt.Sprintf("See [published target](/projects/%s).", publishedKey))
+
+	sourceKey := source.Slug
+	if sourceKey == "" {
+		sourceKey = source.ResourceName
+	}
+	update, updateKind := multipartBody(t, map[string][]string{
+		"slug":        {source.Slug},
+		"title":       {source.Title},
+		"description": {source.Description},
+		"text":        {fmt.Sprintf("See [working target](/projects/%s).", workingKey)},
+		"type":        {"Document"},
+		"lifecycle":   {"draft"}, "visibility": {"private"},
+		"working_copy": {"true"},
+	}, nil)
+	req, _ := http.NewRequest(http.MethodPut, server.URL+"/api/projects/"+sourceKey, update)
+	req.Header.Set("Content-Type", updateKind)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := ownerClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		contents, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		t.Fatalf("save relationship working copy = %d: %s", res.StatusCode, contents)
+	}
+	res.Body.Close()
+
+	// The owner graph tracks the current working copy.
+	res, err = ownerClient.Get(server.URL + "/api/account/resources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		res.Body.Close()
+		t.Fatalf("get owner ontology = %d", res.StatusCode)
+	}
+	var ontology struct {
+		Relationships []store.ResourceRelationship `json:"relationships"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&ontology); err != nil {
+		res.Body.Close()
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	currentTargets := map[string]bool{}
+	for _, relationship := range ontology.Relationships {
+		if relationship.SourceResourceID == source.ResourceID && relationship.Type == store.RelationshipReferences {
+			currentTargets[relationship.TargetResourceID] = true
+		}
+	}
+	if !currentTargets[workingTarget.ResourceID] || currentTargets[publishedTarget.ResourceID] {
+		t.Fatalf("owner relationship targets = %#v", currentTargets)
+	}
+
+	// The public House continues to render the published relationship snapshot.
+	publicClient := &http.Client{Transport: server.Client().Transport}
+	res, err = publicClient.Get(server.URL + "/api/house")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("get house = %d", res.StatusCode)
+	}
+	var house topologyResponse
+	if err := json.NewDecoder(res.Body).Decode(&house); err != nil {
+		t.Fatal(err)
+	}
+	sourceNodeID := fmt.Sprintf("resource:project:%d", source.ID)
+	publishedNodeID := fmt.Sprintf("resource:project:%d", publishedTarget.ID)
+	workingNodeID := fmt.Sprintf("resource:project:%d", workingTarget.ID)
+	foundPublished := false
+	foundWorking := false
+	for _, edge := range house.Edges {
+		if edge.Source != sourceNodeID || edge.Kind != "references" {
+			continue
+		}
+		if edge.Target == publishedNodeID {
+			foundPublished = true
+		}
+		if edge.Target == workingNodeID {
+			foundWorking = true
+		}
+	}
+	if !foundPublished || foundWorking {
+		t.Fatalf("house published relationship projection = published %v working %v; edges %#v", foundPublished, foundWorking, house.Edges)
 	}
 }

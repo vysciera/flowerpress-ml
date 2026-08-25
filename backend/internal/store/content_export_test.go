@@ -5,19 +5,28 @@ import (
 	"testing"
 )
 
-func TestContentExportVersionSevenRoundTripsHouseSettingsAndProjectLayout(t *testing.T) {
+func TestCanonicalContentExportRoundTripsHouseSettingsAndProjectLayout(t *testing.T) {
 	source, err := Open(filepath.Join(t.TempDir(), "source.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer source.Close()
 
+	first, err := source.CreateProject(Project{Title: "House one", Type: ProjectTypeDocument, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := source.CreateProject(Project{Title: "House two", Type: ProjectTypeDocument, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	nodeSetting := HouseNodeSetting{
-		NodeID: "project:1", Label: "orbital artifact", OverrideLabel: true,
+		NodeID: first.ResourceID, Label: "orbital artifact", OverrideLabel: true,
 		Description: "visitor-facing description", Date: "2026", Comment: "house note",
 		HideAssociations: true,
 	}
-	edgeSetting := HouseEdgeSetting{EdgeID: "project:1|artifact-media:1:1|artifact-satellite", Hidden: true}
+	edgeSetting := HouseEdgeSetting{EdgeID: first.ResourceID + "|artifact-media:1:1|artifact-satellite", Hidden: true}
 	if err := source.SaveHouseSettings(nodeSetting, []HouseEdgeSetting{edgeSetting}); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +37,7 @@ func TestContentExportVersionSevenRoundTripsHouseSettingsAndProjectLayout(t *tes
 	globals.SatelliteDistance = 67
 	orbits := []HouseOrbitSetting{
 		{
-			NodeID: "project:1", Mode: "binary", CompanionID: "project:2", BinaryName: "paired archive",
+			NodeID: first.ResourceID, Mode: "binary", CompanionID: second.ResourceID, BinaryName: "paired archive",
 			Distance: 450, Eccentricity: .31, Orientation: 18, PeriodSeconds: 104, Phase: .2,
 			Direction: 1, PathVisibility: "always-visible", TrailEnabled: true, TrailLength: 24,
 			TrailOpacity: 28, DepthEnabled: true, DepthStrength: .9, SatelliteDepthInfluence: .27,
@@ -36,7 +45,7 @@ func TestContentExportVersionSevenRoundTripsHouseSettingsAndProjectLayout(t *tes
 			BarycenterX: 16, BarycenterY: -12,
 		},
 		{
-			NodeID: "project:2", Mode: "binary", CompanionID: "project:1", BinaryName: "paired archive",
+			NodeID: second.ResourceID, Mode: "binary", CompanionID: first.ResourceID, BinaryName: "paired archive",
 			Distance: 450, Eccentricity: .31, Orientation: 18, PeriodSeconds: 104, Phase: .2,
 			Direction: 1, PathVisibility: "always-visible", TrailEnabled: true, TrailLength: 24,
 			TrailOpacity: 28, DepthEnabled: true, DepthStrength: .9, SatelliteDepthInfluence: .27,
@@ -60,8 +69,8 @@ func TestContentExportVersionSevenRoundTripsHouseSettingsAndProjectLayout(t *tes
 	}
 
 	exported := source.ContentExport()
-	if exported.Version != 7 {
-		t.Fatalf("export version = %d, want 7", exported.Version)
+	if exported.Version != ContentExportVersion {
+		t.Fatalf("export version = %d, want current", exported.Version)
 	}
 	if len(exported.HouseNodeSettings) != 1 || len(exported.HouseEdgeSettings) != 1 || len(exported.HouseOrbitSettings) != 3 {
 		t.Fatalf("house export sizes = nodes %d edges %d orbits %d", len(exported.HouseNodeSettings), len(exported.HouseEdgeSettings), len(exported.HouseOrbitSettings))
@@ -107,36 +116,33 @@ func TestContentExportVersionSevenRoundTripsHouseSettingsAndProjectLayout(t *tes
 	}
 }
 
-func TestRestoreVersionFivePreservesExistingHouseSettings(t *testing.T) {
+func TestRestoreRejectsLegacyArchiveWithoutChangingHouseSettings(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "database.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-
-	if err := st.SaveHouseSettings(HouseNodeSetting{NodeID: "project:9", Comment: "keep me"}, nil); err != nil {
+	project, err := st.CreateProject(Project{Title: "House anchor", Type: ProjectTypeDocument, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveHouseSettings(HouseNodeSetting{NodeID: project.ResourceID, Comment: "keep me"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	globals := DefaultHouseOrbitGlobals()
 	globals.MotionScale = .4
-	if err := st.SaveHouseOrbitSettings(globals, []HouseOrbitSetting{{
-		NodeID: "project:9", Mode: "single", Distance: 420, Eccentricity: .2, PeriodSeconds: 90,
-		Direction: 1, PathVisibility: "trail-only", TrailEnabled: true, TrailLength: 18,
-		TrailOpacity: 22, DepthEnabled: true, DepthStrength: 1, SatelliteDepthInfluence: .25,
-		BinaryDistanceA: 42, BinaryDistanceB: 42, BinaryPeriodSeconds: 24,
-	}}); err != nil {
+	if err := st.SaveHouseOrbitSettings(globals, []HouseOrbitSetting{{NodeID: project.ResourceID, Mode: "single", Distance: 420, Eccentricity: .2, PeriodSeconds: 90, Direction: 1, PathVisibility: "trail-only", TrailEnabled: true, TrailLength: 18, TrailOpacity: 22, DepthEnabled: true, DepthStrength: 1, SatelliteDepthInfluence: .25, BinaryDistanceA: 42, BinaryDistanceB: 42, BinaryPeriodSeconds: 24}}); err != nil {
 		t.Fatal(err)
 	}
-
-	if err := st.RestoreContent(ContentExport{Version: 5}); err != nil {
-		t.Fatal(err)
+	if err := st.RestoreContent(ContentExport{Version: 5}); err == nil {
+		t.Fatal("legacy archive unexpectedly restored at runtime")
 	}
 	nodes, _ := st.HouseSettings()
 	if len(nodes) != 1 || nodes[0].Comment != "keep me" {
-		t.Fatalf("legacy restore changed node settings: %#v", nodes)
+		t.Fatalf("failed restore changed node settings: %#v", nodes)
 	}
 	restoredGlobals, restoredOrbits := st.HouseOrbitSettings()
-	if restoredGlobals.MotionScale != .4 || len(restoredOrbits) != 1 || restoredOrbits[0].NodeID != "project:9" {
-		t.Fatalf("legacy restore changed orbit settings: globals %#v orbits %#v", restoredGlobals, restoredOrbits)
+	if restoredGlobals.MotionScale != .4 || len(restoredOrbits) != 1 || restoredOrbits[0].NodeID != project.ResourceID {
+		t.Fatalf("failed restore changed orbit settings: globals %#v orbits %#v", restoredGlobals, restoredOrbits)
 	}
 }

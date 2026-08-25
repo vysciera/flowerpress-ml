@@ -115,18 +115,15 @@ func (s *Store) HouseSettings() ([]HouseNodeSetting, []HouseEdgeSetting) {
 }
 
 func (s *Store) SaveHouseSettings(node HouseNodeSetting, edges []HouseEdgeSetting) error {
-	node.NodeID = strings.TrimSpace(node.NodeID)
 	node.Label = strings.TrimSpace(node.Label)
 	node.Description = strings.TrimSpace(node.Description)
 	node.Date = strings.TrimSpace(node.Date)
 	node.Comment = strings.TrimSpace(node.Comment)
-	// Backward compatibility: older House clients expressed a title override by
-	// sending a non-empty label before override_label existed.
-	if node.Label != "" {
-		node.OverrideLabel = true
-	}
 	if node.NodeID == "" || len(node.NodeID) > 300 {
 		return errors.New("house node id is invalid")
+	}
+	if legacyHouseID(node.NodeID) {
+		return errors.New("house node id must use canonical resource identity")
 	}
 	if len(node.Label) > 160 || len(node.Description) > 4000 || len(node.Date) > 120 || len(node.Comment) > 4000 {
 		return errors.New("one or more house node fields are too long")
@@ -140,9 +137,12 @@ func (s *Store) SaveHouseSettings(node HouseNodeSetting, edges []HouseEdgeSettin
 	cleanEdges := make([]HouseEdgeSetting, 0, len(edges))
 	seen := map[string]struct{}{}
 	for _, edge := range edges {
-		edge.EdgeID = strings.TrimSpace(edge.EdgeID)
 		if edge.EdgeID == "" || len(edge.EdgeID) > 1000 {
 			return errors.New("house association id is invalid")
+		}
+		parts := strings.SplitN(edge.EdgeID, "|", 3)
+		if len(parts) >= 2 && (legacyHouseID(parts[0]) || legacyHouseID(parts[1])) {
+			return errors.New("house association must use canonical resource identities")
 		}
 		if _, exists := seen[edge.EdgeID]; exists {
 			continue
@@ -193,7 +193,7 @@ func (s *Store) SaveHouseSettings(node HouseNodeSetting, edges []HouseEdgeSettin
 		}
 	}
 	s.database.HouseEdgeSettings = filtered
-	return s.saveLocked()
+	return s.persistHouseLocked()
 }
 
 func normalizeHousePathVisibility(value string) string {
@@ -338,7 +338,7 @@ func (s *Store) ReconcileHouseOrbitSettings(validNodeIDs map[string]bool) (bool,
 		return false, nil
 	}
 	s.database.HouseOrbitSettings = clean
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistHouseLocked(); err != nil {
 		s.database.HouseOrbitSettings = current
 		return false, err
 	}
@@ -353,13 +353,14 @@ func (s *Store) SaveHouseOrbitSettings(globals HouseOrbitGlobalSettings, setting
 	clean := make([]HouseOrbitSetting, 0, len(settings))
 	seen := map[string]struct{}{}
 	for _, setting := range settings {
-		setting.NodeID = strings.TrimSpace(setting.NodeID)
 		setting.Mode = strings.ToLower(strings.TrimSpace(setting.Mode))
-		setting.CompanionID = strings.TrimSpace(setting.CompanionID)
 		setting.PathVisibility = normalizeHousePathVisibility(setting.PathVisibility)
 		setting.BinaryName = strings.TrimSpace(setting.BinaryName)
 		if setting.NodeID == "" || len(setting.NodeID) > 300 {
 			return errors.New("house orbit node id is invalid")
+		}
+		if legacyHouseID(setting.NodeID) || legacyHouseID(setting.CompanionID) {
+			return errors.New("house orbit ids must use canonical resource identities")
 		}
 		if setting.Mode == "" {
 			setting.Mode = "single"
@@ -405,5 +406,5 @@ func (s *Store) SaveHouseOrbitSettings(globals HouseOrbitGlobalSettings, setting
 	defer s.mu.Unlock()
 	s.database.HouseOrbitGlobals = globals
 	s.database.HouseOrbitSettings = clean
-	return s.saveLocked()
+	return s.persistHouseLocked()
 }

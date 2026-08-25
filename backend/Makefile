@@ -6,7 +6,7 @@ run:
 run-dev:
 	@printf "development login: dev / flowerpress123\n"
 	@set -a; if [ -f .env ]; then . ./.env; fi; set +a; \
-	APP_ENV=development DEV_SEED_USER=1 go run ./cmd/server
+	APP_ENV=development DEV_SEED_USER=1 DEV_FRONTEND_URL=$${DEV_FRONTEND_URL:-http://localhost:5173} go run ./cmd/server
 
 test:
 	@test -z "$$(gofmt -l cmd internal)" || (echo "Run gofmt on:"; gofmt -l cmd internal; exit 1)

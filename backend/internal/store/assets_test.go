@@ -56,3 +56,33 @@ func TestProjectIndexLayoutDefaultsAndPersists(t *testing.T) {
 		t.Fatalf("invalid project index layout should normalize to classic, got %q", settings.ProjectIndexLayout)
 	}
 }
+
+func TestFeaturedProjectsAndArticlesRemainSeparate(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "neworigami.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	project, err := st.CreateProject(Project{Title: "Featured Project", Type: ProjectTypeDocument, Text: "body", Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	article, err := st.CreateProject(Project{Title: "Featured Article", Type: ProjectTypeArticle, Text: "body", Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.SaveSettings(SiteSettings{FeaturedProjectIDs: []int64{project.ID, article.ID}, FeaturedArticleIDs: []int64{article.ID, project.ID}, ArticleIntro: "writing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.FeaturedProjects(); len(got) != 1 || got[0].ID != project.ID {
+		t.Fatalf("featured projects = %#v", got)
+	}
+	if got := st.FeaturedArticles(); len(got) != 1 || got[0].ID != article.ID {
+		t.Fatalf("featured articles = %#v", got)
+	}
+	if got := st.Settings().ArticleIntro; got != "writing" {
+		t.Fatalf("article intro = %q", got)
+	}
+}

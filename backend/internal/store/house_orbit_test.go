@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -15,13 +16,13 @@ func TestHouseOrbitSettingsPersistBinaryNamesAndSatelliteBarycenters(t *testing.
 	globals.MotionScale = 0.1
 	settings := []HouseOrbitSetting{
 		{
-			NodeID: "project:1", Mode: "binary", CompanionID: "project:2", BinaryName: "double flower",
+			NodeID: "resource:project:1", Mode: "binary", CompanionID: "resource:project:2", BinaryName: "double flower",
 			Distance: 420, Eccentricity: .2, PeriodSeconds: 90, Direction: 1, PathVisibility: "trail-only",
 			TrailEnabled: true, TrailLength: 18, TrailOpacity: 22, DepthEnabled: true, DepthStrength: 1,
 			SatelliteDepthInfluence: .25, BinaryDistanceA: 36, BinaryDistanceB: 48, BinaryPeriodSeconds: 22, InnerEccentricity: .43, BarycenterX: 18, BarycenterY: -11,
 		},
 		{
-			NodeID: "project:2", Mode: "binary", CompanionID: "project:1", BinaryName: "double flower",
+			NodeID: "resource:project:2", Mode: "binary", CompanionID: "resource:project:1", BinaryName: "double flower",
 			Distance: 420, Eccentricity: .2, PeriodSeconds: 90, Direction: 1, PathVisibility: "trail-only",
 			TrailEnabled: true, TrailLength: 18, TrailOpacity: 22, DepthEnabled: true, DepthStrength: 1,
 			SatelliteDepthInfluence: .25, BinaryDistanceA: 36, BinaryDistanceB: 48, BinaryPeriodSeconds: 22, InnerEccentricity: .43, BarycenterX: 18, BarycenterY: -11,
@@ -63,13 +64,13 @@ func TestReconcileHouseOrbitSettingsDestroysBinaryWhenMemberIsNotPublic(t *testi
 	globals := DefaultHouseOrbitGlobals()
 	settings := []HouseOrbitSetting{
 		{
-			NodeID: "project:1", Mode: "binary", CompanionID: "project:2", BinaryName: "temporary pair",
+			NodeID: "resource:project:1", Mode: "binary", CompanionID: "resource:project:2", BinaryName: "temporary pair",
 			Distance: 420, Eccentricity: .2, PeriodSeconds: 90, Direction: 1, PathVisibility: "trail-only",
 			TrailEnabled: true, TrailLength: 18, TrailOpacity: 22, DepthEnabled: true, DepthStrength: 1,
 			SatelliteDepthInfluence: .25, BinaryDistanceA: 36, BinaryDistanceB: 48, BinaryPeriodSeconds: 22,
 		},
 		{
-			NodeID: "project:2", Mode: "binary", CompanionID: "project:1", BinaryName: "temporary pair",
+			NodeID: "resource:project:2", Mode: "binary", CompanionID: "resource:project:1", BinaryName: "temporary pair",
 			Distance: 420, Eccentricity: .2, PeriodSeconds: 90, Direction: 1, PathVisibility: "trail-only",
 			TrailEnabled: true, TrailLength: 18, TrailOpacity: 22, DepthEnabled: true, DepthStrength: 1,
 			SatelliteDepthInfluence: .25, BinaryDistanceA: 36, BinaryDistanceB: 48, BinaryPeriodSeconds: 22,
@@ -83,7 +84,7 @@ func TestReconcileHouseOrbitSettingsDestroysBinaryWhenMemberIsNotPublic(t *testi
 	if err := st.SaveHouseOrbitSettings(globals, settings); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := st.ReconcileHouseOrbitSettings(map[string]bool{"project:1": true})
+	changed, err := st.ReconcileHouseOrbitSettings(map[string]bool{"resource:project:1": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,45 @@ func TestReconcileHouseOrbitSettingsDestroysBinaryWhenMemberIsNotPublic(t *testi
 	if len(loaded) != 1 {
 		t.Fatalf("orbit count = %d; want 1", len(loaded))
 	}
-	if loaded[0].NodeID != "project:1" || loaded[0].Mode != "single" || loaded[0].CompanionID != "" || loaded[0].BinaryName != "" {
+	if loaded[0].NodeID != "resource:project:1" || loaded[0].Mode != "single" || loaded[0].CompanionID != "" || loaded[0].BinaryName != "" {
 		t.Fatalf("surviving orbit = %#v", loaded[0])
+	}
+}
+
+func TestHouseSettingsCanonicalizeLegacyResourceNodeIDsDuringMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "database.sqlite")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	first, err := st.CreateProject(Project{Title: "First", Type: ProjectTypeDocument, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.CreateProject(Project{Title: "Second", Type: ProjectTypeDocument, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyFirst := fmt.Sprintf("project:%d", first.ID)
+	legacySecond := fmt.Sprintf("project:%d", second.ID)
+	legacyEdge := legacyFirst + "|" + legacySecond + "|related"
+	st.mu.Lock()
+	st.database.HouseNodeSettings = []HouseNodeSetting{{NodeID: legacyFirst, Comment: "canonicalize me"}}
+	st.database.HouseEdgeSettings = []HouseEdgeSetting{{EdgeID: legacyEdge, Hidden: true}}
+	st.database.HouseOrbitSettings = []HouseOrbitSetting{{NodeID: legacyFirst, Mode: "binary", CompanionID: legacySecond, BinaryName: "pair", PeriodSeconds: 90, BinaryPeriodSeconds: 24, Direction: 1}}
+	migrateLegacyHouseIDs(&st.database)
+	st.mu.Unlock()
+	nodes, edges := st.HouseSettings()
+	if len(nodes) != 1 || nodes[0].NodeID != first.ResourceID {
+		t.Fatalf("house nodes = %#v", nodes)
+	}
+	wantEdge := first.ResourceID + "|" + second.ResourceID + "|related"
+	if len(edges) != 1 || edges[0].EdgeID != wantEdge {
+		t.Fatalf("house edges = %#v", edges)
+	}
+	_, orbits := st.HouseOrbitSettings()
+	if len(orbits) != 1 || orbits[0].NodeID != first.ResourceID || orbits[0].CompanionID != second.ResourceID {
+		t.Fatalf("house orbits = %#v", orbits)
 	}
 }

@@ -28,7 +28,7 @@ func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
 
 	created, err := st.CreateProject(Project{
 		Slug: "field-notes", Title: "Field Notes", DateYear: "jul '26", Description: "A summary.", Text: "Full text.",
-		Type: ProjectTypeArticle, Status: ProjectStatusPublished,
+		Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic},
 		Images: []ProjectImage{{Path: "projects/a.png", Description: "First image", Date: "jul 2026"}},
 	})
 	if err != nil {
@@ -46,7 +46,7 @@ func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
 
 	updated, err := st.UpdateProject(created.ID, Project{
 		Slug: "field-notes-revised", Title: "Field Notes", DateYear: "aug '26", Description: "Updated.", Text: "Updated text.",
-		Type: ProjectTypeCollection, Status: ProjectStatusDraft,
+		Type: ProjectTypePhotographic, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate},
 		Images:        []ProjectImage{{Path: "projects/a.png", Description: "Updated metadata"}, {Path: "projects/b.png"}},
 		ThumbnailPath: "projects/b.png",
 	})
@@ -66,21 +66,21 @@ func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
 		t.Fatalf("admin list count = %d", len(got))
 	}
 
-	generated, err := st.CreateProject(Project{Title: "Without Slug", DateYear: "", Description: "Summary", Text: "Body", Type: ProjectTypeArticle, Status: ProjectStatusPublished, Images: []ProjectImage{{Path: "projects/c.png", Title: "Cover"}}})
+	generated, err := st.CreateProject(Project{Title: "Without Slug", DateYear: "", Description: "Summary", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}, Images: []ProjectImage{{Path: "projects/c.png", Title: "Cover"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if generated.ResourceName != "without-slug" || generated.Public().LinkURL != "/articles/without-slug" {
 		t.Fatalf("generated resource link = %#v", generated.Public())
 	}
-	collision, err := st.CreateProject(Project{Title: "Without Slug", Description: "Second", Text: "Body", Type: ProjectTypeArticle, Status: ProjectStatusPublished, Images: []ProjectImage{{Path: "projects/d.png"}}})
+	collision, err := st.CreateProject(Project{Title: "Without Slug", Description: "Second", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}, Images: []ProjectImage{{Path: "projects/d.png"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if collision.ResourceName != "without-slug-2" {
 		t.Fatalf("resource collision = %q", collision.ResourceName)
 	}
-	renamed, err := st.UpdateProject(generated.ID, Project{Title: "Renamed Resource", Description: "Summary", Text: "Body", Type: ProjectTypeArticle, Status: ProjectStatusPublished, Images: generated.Images, ThumbnailPath: generated.ThumbnailPath})
+	renamed, err := st.UpdateProject(generated.ID, Project{Title: "Renamed Resource", Description: "Summary", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}, Images: generated.Images, ThumbnailPath: generated.ThumbnailPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
 		t.Fatalf("user persistence: %#v %v", loaded, err)
 	}
 	p, _, err := reopened.ProjectBySlug("field-notes-revised")
-	if err != nil || p.Status != ProjectStatusDraft || len(p.ImagePaths) != 2 {
+	if err != nil || p.Publication.Lifecycle != LifecycleDraft || p.Publication.Visibility != VisibilityPrivate || len(p.Images) != 2 {
 		t.Fatalf("project persistence: %#v %v", p, err)
 	}
 }
@@ -135,7 +135,7 @@ func TestSlugValidation(t *testing.T) {
 	}
 }
 
-func TestOpenMigratesLegacyJSONOnce(t *testing.T) {
+func TestLegacyJSONRequiresExplicitMigration(t *testing.T) {
 	dir := t.TempDir()
 	legacyPath := filepath.Join(dir, "database.json")
 	payload := defaultDatabase()
@@ -148,20 +148,29 @@ func TestOpenMigratesLegacyJSONOnce(t *testing.T) {
 	if err := os.WriteFile(legacyPath, contents, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	st, err := Open(filepath.Join(dir, "neworigami.sqlite"))
+	if _, err := Open(legacyPath); !errors.Is(err, ErrCanonicalMigrationRequired) {
+		t.Fatalf("legacy JSON runtime open = %v", err)
+	}
+	report, err := MigrateToCanonical(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.SourceFormat != "json" || report.TargetFormat != canonicalStorageName {
+		t.Fatalf("migration report = %#v", report)
+	}
+	if filepath.Base(report.DatabasePath) != "neworigami.sqlite" {
+		t.Fatalf("database path = %q, want neworigami.sqlite", report.DatabasePath)
+	}
+	st, err := Open(report.DatabasePath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
 	if _, err := st.UserByUsername("legacy"); err != nil {
-		t.Fatalf("legacy user missing after migration: %v", err)
+		t.Fatalf("legacy user missing after explicit migration: %v", err)
 	}
-	if _, err := os.Stat(legacyPath + ".migrated"); err != nil {
-		t.Fatalf("migrated JSON was not retained: %v", err)
-	}
-	if _, err := os.Stat(legacyPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("legacy JSON still exists or stat failed: %v", err)
+	if _, err := os.Stat(legacyPath); err != nil {
+		t.Fatalf("legacy JSON source should be retained: %v", err)
 	}
 	if err := st.IntegrityCheck(); err != nil {
 		t.Fatalf("SQLite integrity check failed: %v", err)
@@ -190,7 +199,7 @@ func TestProjectRedirectMayBeDiscardedOnRename(t *testing.T) {
 	}
 	defer st.Close()
 
-	created, err := st.CreateProject(Project{Title: "First Name", Text: "Body", Type: ProjectTypeArticle, Status: ProjectStatusPublished})
+	created, err := st.CreateProject(Project{Title: "First Name", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +207,7 @@ func TestProjectRedirectMayBeDiscardedOnRename(t *testing.T) {
 		t.Fatalf("initial route = %q", created.Public().LinkURL)
 	}
 
-	updated, err := st.UpdateProjectWithRedirect(created.ID, Project{Title: "Second Name", Text: "Body", Type: ProjectTypeArticle, Status: ProjectStatusPublished}, false)
+	updated, err := st.UpdateProjectWithRedirect(created.ID, Project{Title: "Second Name", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,18 +226,18 @@ func TestExhibitionRedirectMayBePreservedOrDiscarded(t *testing.T) {
 	}
 	defer st.Close()
 
-	created, err := st.SaveExhibition(Exhibition{Title: "First Exhibition", Slug: "first-exhibition", Status: ProjectStatusPublished})
+	created, err := st.SaveExhibition(Exhibition{Title: "First Exhibition", Slug: "first-exhibition", Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	preserved, err := st.SaveExhibitionWithRedirect(Exhibition{ID: created.ID, Title: "Second Exhibition", Slug: "second-exhibition", Status: ProjectStatusPublished}, true)
+	preserved, err := st.SaveExhibitionWithRedirect(Exhibition{ID: created.ID, Title: "Second Exhibition", Slug: "second-exhibition", Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, redirected, err := st.ExhibitionBySlugWithRedirect("first-exhibition", false); err != nil || !redirected {
 		t.Fatalf("preserved exhibition route = redirected %v err %v", redirected, err)
 	}
-	if _, err := st.SaveExhibitionWithRedirect(Exhibition{ID: preserved.ID, Title: "Third Exhibition", Slug: "third-exhibition", Status: ProjectStatusPublished}, false); err != nil {
+	if _, err := st.SaveExhibitionWithRedirect(Exhibition{ID: preserved.ID, Title: "Third Exhibition", Slug: "third-exhibition", Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := st.ExhibitionBySlugWithRedirect("second-exhibition", false); !errors.Is(err, ErrNotFound) {
@@ -246,12 +255,12 @@ func TestExhibitionCurationAndReviewLinks(t *testing.T) {
 	}
 	defer st.Close()
 
-	project, err := st.CreateProject(Project{Title: "Curated Work", Type: ProjectTypeCollection, Status: ProjectStatusPublished})
+	project, err := st.CreateProject(Project{Title: "Curated Work", Type: ProjectTypePhotographic, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	exhibition, err := st.SaveExhibition(Exhibition{
-		Title: "Curated Show", Slug: "curated-show", Status: ProjectStatusDraft,
+		Title: "Curated Show", Slug: "curated-show", Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate},
 		CuratedProjectIDs: []int64{project.ID, project.ID},
 		Items:             []ExhibitionItem{{ProjectID: project.ID, ImageID: "image-1"}},
 	})
@@ -275,5 +284,39 @@ func TestExhibitionCurationAndReviewLinks(t *testing.T) {
 	}
 	if st.ValidateExhibitionReviewToken(exhibition.ID, token) {
 		t.Fatal("revoked exhibition review token still validates")
+	}
+}
+
+func TestCanonicalResourceReviewTokenValidation(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "review-resource.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	project, err := st.CreateProject(Project{Title: "Review Project", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectToken := "project-review-token"
+	if _, err := st.CreateReviewLink(project.ID, "editor", HashReviewToken(projectToken), time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if !st.ValidateResourceReviewToken(project.ResourceID, projectToken) {
+		t.Fatal("canonical project resource token did not validate")
+	}
+
+	exhibition, err := st.SaveExhibition(Exhibition{Title: "Review Exhibition", Slug: "review-exhibition", Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exhibitionToken := "exhibition-review-token"
+	if _, err := st.CreateExhibitionReviewLink(exhibition.ID, "curator", HashReviewToken(exhibitionToken), time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if !st.ValidateResourceReviewToken(exhibition.ResourceID, exhibitionToken) {
+		t.Fatal("canonical exhibition resource token did not validate")
+	}
+	if st.ValidateResourceReviewToken(project.ResourceID, exhibitionToken) {
+		t.Fatal("review token crossed canonical resource boundary")
 	}
 }

@@ -12,7 +12,7 @@ Before publishing the first image, generate and commit the frontend lockfile onc
 npm --prefix frontend install --package-lock-only --ignore-scripts --no-audit
 ```
 
-Docker and CI automatically use `npm ci` whenever `frontend/package-lock.json` is present.
+Docker and CI use `npm install --legacy-peer-deps --include=optional`. The committed lockfile came from a macOS install and lacks two optional WASM fallback package records that npm 11's Linux `npm ci` refuses to accept. `npm install` keeps the existing locked graph where possible and repairs those optional records inside the disposable build environment before Vite runs.
 
 For a local-only build, use:
 

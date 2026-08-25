@@ -1,3 +1,22 @@
+## v0.7.2 archive reconciliation hardening
+
+- Site-archive restore now treats `uploads/` as replacement state rather than merging archive files into the existing upload tree. A stale local file therefore cannot conceal an original that is absent from the archive.
+- Missing originals are reconciled into usable canonical state during restore and manual **repair archive**: project image/file references are detached, missing retained versions are removed, orphaned MediaAsset/Photograph identities are removed, and missing generated derivatives are cleared for regeneration.
+- Archive health marks missing originals/project files as automatically repairable.
+- **Delete all projects** now cascades through project-authored Photograph identities and removes their MediaAssets once no other archive surface uses them, preventing non-zero usage ghosts in Bulk Editing.
+- Bulk Editing now has an explicit **delete selected images + all references** recovery action. It uses the same canonical reconciler to remove selected MediaAssets even when stale Photograph/reference usage prevents ordinary zero-usage deletion, while clearly warning that structured references will be detached.
+- Site-archive and local-backup creation refuse to emit an archive with a missing required original and return a repair-first conflict instead of silently writing an internally broken ZIP.
+- Restore clears an old owner avatar when the imported archive intentionally has none, matching exact upload-tree replacement semantics.
+- Added regressions covering damaged archive restore, stale-upload masking, existing ghost repair, post-repair export, project-wide media cleanup, and empty-avatar restore.
+
+## v0.7.1 release hardening
+
+- Standard Document projects retain the compact floated-thumbnail reading layout even when prose contains unusually long unbroken tokens; Document `reader` presentation now uses the wider reader treatment rather than silently rendering as Standard.
+- Project and Article descriptions remain metadata for indexes/discovery/editor use but are no longer duplicated into visitor detail views or their live previews.
+- Verified SQLite backups are reopened through immutable URI mode, so restore rehearsals and pre-restore safety snapshots do not require WAL/SHM sidecars beside the staged database. This fixes the production `verify sqlite backup: ... unable to open database file` failure that blocked restore rehearsal, local-backup restore, and uploaded v7 archive restore.
+- Database maintenance now finishes with a TRUNCATE checkpoint after recording its maintenance marker, so Analyze/Optimize (and the other explicit maintenance actions) do not leave WAL growth behind.
+- Added regressions for isolated restore rehearsal, v7 archive round-trip restore, immutable backup verification, and zero-WAL maintenance completion.
+
 # Image organization, recovery, and deployment revision
 
 This revision consolidates collection sequencing and strengthens the single-user deployment workflow.
@@ -133,3 +152,19 @@ The default public favicon remains available even when the owner does not upload
 - Media Library audio entries use a wider card grid so the complete waveform/time/volume player remains inside each card.
 - Site archive manifests now use content-export version 7 and carry the selected public Projects index layout explicitly as `project_index_layout`, in addition to the normalized site-settings snapshot.
 - Restoring version-7 archives restores the exported Projects index layout; earlier archives continue to normalize the layout stored in their site settings.
+
+## `new-internal` resource consolidation first pass
+
+- Added stable canonical resource identities for Projects, Articles, Artifacts, Exhibitions, and first-class Photographs.
+- Added typed resource relationships and ordered resource memberships while retaining the current Project and Exhibition editing behavior as compatibility authoring surfaces.
+- Added independent Project presentation-profile metadata; existing Collection views and specialized resource presentations map automatically without changing public rendering.
+- Added Media Library promotion from image MediaAssets to Photograph resources without duplicating files.
+- Site archive manifests now use content-export version 8 and preserve the resource registry, relationships, memberships, photographs, resource IDs, and presentation profiles.
+- Version-7 and older archives remain restorable; the canonical ontology is reconstructed during restore.
+
+## Discovery route hotfix
+
+- Vite development now proxies `/robots.txt`, `/sitemap.xml`, `/feed.xml`, `/site.webmanifest`, and `/favicon.ico` to the Go application, matching production routing rather than returning development-server 404s.
+- Added an end-to-end `Server.Handler()` regression test proving the four generated discovery documents and owner discovery APIs are actually mounted on the runtime router.
+- Archive Operations now isolates discovery-diagnostics loading from the rest of archive health and identifies a stale/mismatched backend explicitly; discovery writes are disabled until the matching backend is running.
+- `make dev` now refuses to launch the frontend when its newly started backend exits immediately, preventing an unnoticed older process on port 8080 from serving the new frontend.

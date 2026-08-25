@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "check": "node scripts/check-sfc.mjs && node scripts/test-text.mjs && node scripts/test-house-orbits.mjs && node scripts/test-resources.mjs && node scripts/test-format.mjs"
+    "check": "node scripts/check-sfc.mjs && node scripts/test-text.mjs && node scripts/test-house-orbits.mjs && node scripts/test-resources.mjs && node scripts/test-collections.mjs && node scripts/test-photographic.mjs && node scripts/test-publication.mjs && node scripts/test-format.mjs && node scripts/test-discovery.mjs && node scripts/test-boot.mjs"
   },
   "dependencies": {
     "vue": "3.5.40"

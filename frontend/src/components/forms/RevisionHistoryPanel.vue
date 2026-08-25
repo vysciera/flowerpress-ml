@@ -1,5 +1,6 @@
 <script setup>
 import EditorPanel from './EditorPanel.vue'
+import { projectPublicationLabel } from '../../lib/resources.js'
 
 const props = defineProps({
   revisions: { type: Array, default: () => [] },
@@ -32,7 +33,7 @@ function changesLabel(revision) {
     <div v-if="mode === 'button' && open" class="revision-list">
       <article v-for="revision in revisions" :key="revision.id">
         <div><strong>{{ revision.project.title }}</strong><small>{{ revision.label }} · {{ new Date(revision.created_at).toLocaleString() }}</small><small>differs in: {{ changesLabel(revision) }}</small></div>
-        <span>{{ revision.project.status }}</span>
+        <span>{{ projectPublicationLabel(revision.project) }}</span>
         <button type="button" @click="emit('restore', revision)">restore</button>
       </article>
       <p v-if="!revisions.length">No saved revisions yet.</p>
@@ -40,7 +41,7 @@ function changesLabel(revision) {
     <template v-else-if="mode === 'header'">
       <article v-for="revision in revisions" :key="revision.id">
         <div><strong>{{ revision.project.title }}</strong><small>{{ revision.label }} · {{ new Date(revision.created_at).toLocaleString() }}</small><small>differs in: {{ changesLabel(revision) }}</small></div>
-        <span>{{ revision.project.status }}</span>
+        <span>{{ projectPublicationLabel(revision.project) }}</span>
         <button type="button" @click="emit('restore', revision)">restore</button>
       </article>
       <p v-if="!revisions.length">No saved revisions yet.</p>

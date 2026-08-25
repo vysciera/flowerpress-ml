@@ -1,39 +1,52 @@
 <script setup>
-import { computed, onMounted, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, watch } from 'vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import ImageLightbox from './components/ImageLightbox.vue'
 import SiteShell from './components/SiteShell.vue'
+import RouteLoadingFlash from './components/RouteLoadingFlash.vue'
+import AsyncRouteError from './components/AsyncRouteError.vue'
+import ActionFlash from './components/ActionFlash.vue'
 import { configureUnauthorizedHandler } from './lib/api.js'
 import { closeLightbox } from './state/lightbox.js'
+import { operation } from './state/operation.js'
 import { articleEditSlug, articleSlug, installNavigationListeners, navigate, projectEditSlug, projectSlug, route } from './state/router.js'
 import { loadSession, session, setUser } from './state/session.js'
-import AboutEditor from './views/AboutEditor.vue'
-import AboutView from './views/AboutView.vue'
-import AccountDashboard from './views/AccountDashboard.vue'
-import AccountSettings from './views/AccountSettings.vue'
-import AccountSiteSettings from './views/AccountSiteSettings.vue'
-import AccountMedia from './views/AccountMedia.vue'
-import AccountDrafts from './views/AccountDrafts.vue'
-import AccountProjectIndex from './views/AccountProjectIndex.vue'
-import AccountBulk from './views/AccountBulk.vue'
-import AccountExhibitions from './views/AccountExhibitions.vue'
-import AccountHealth from './views/AccountHealth.vue'
-import AccountTransmissions from './views/AccountTransmissions.vue'
-import AccountScrollLaboratory from './views/AccountScrollLaboratory.vue'
-import ProjectsView from './views/ProjectsView.vue'
-import ArticlesView from './views/ArticlesView.vue'
-import ArticleFormView from './views/ArticleFormView.vue'
-import ExhibitionsView from './views/ExhibitionsView.vue'
-import ExhibitionView from './views/ExhibitionView.vue'
-import FlowersView from './views/FlowersView.vue'
-import HouseView from './views/HouseView.vue'
-import LoginView from './views/LoginView.vue'
-import NotFoundView from './views/NotFoundView.vue'
-import ProjectFormView from './views/ProjectFormView.vue'
-import ProjectView from './views/ProjectView.vue'
-import ProjectIDRedirectView from './views/ProjectIDRedirectView.vue'
-import RegisterView from './views/RegisterView.vue'
-import ResetPasswordView from './views/ResetPasswordView.vue'
+function lazyRoute(loader) {
+  return defineAsyncComponent({
+    loader,
+    delay: 0,
+    timeout: 15000,
+    errorComponent: AsyncRouteError,
+  })
+}
+
+const AboutEditor = lazyRoute(() => import('./views/AboutEditor.vue'))
+const AboutView = lazyRoute(() => import('./views/AboutView.vue'))
+const AccountDashboard = lazyRoute(() => import('./views/AccountDashboard.vue'))
+const AccountSettings = lazyRoute(() => import('./views/AccountSettings.vue'))
+const AccountSiteSettings = lazyRoute(() => import('./views/AccountSiteSettings.vue'))
+const AccountMedia = lazyRoute(() => import('./views/AccountMedia.vue'))
+const AccountCollections = lazyRoute(() => import('./views/AccountCollections.vue'))
+const AccountDrafts = lazyRoute(() => import('./views/AccountDrafts.vue'))
+const AccountProjectIndex = lazyRoute(() => import('./views/AccountProjectIndex.vue'))
+const AccountBulk = lazyRoute(() => import('./views/AccountBulk.vue'))
+const AccountExhibitions = lazyRoute(() => import('./views/AccountExhibitions.vue'))
+const AccountHealth = lazyRoute(() => import('./views/AccountHealth.vue'))
+const AccountTransmissions = lazyRoute(() => import('./views/AccountTransmissions.vue'))
+const AccountScrollLaboratory = lazyRoute(() => import('./views/AccountScrollLaboratory.vue'))
+const ProjectsView = lazyRoute(() => import('./views/ProjectsView.vue'))
+const ArticlesView = lazyRoute(() => import('./views/ArticlesView.vue'))
+const ArticleFormView = lazyRoute(() => import('./views/ArticleFormView.vue'))
+const ExhibitionsView = lazyRoute(() => import('./views/ExhibitionsView.vue'))
+const ExhibitionView = lazyRoute(() => import('./views/ExhibitionView.vue'))
+const FlowersView = lazyRoute(() => import('./views/FlowersView.vue'))
+const HouseView = lazyRoute(() => import('./views/HouseView.vue'))
+const LoginView = lazyRoute(() => import('./views/LoginView.vue'))
+const NotFoundView = lazyRoute(() => import('./views/NotFoundView.vue'))
+const ProjectFormView = lazyRoute(() => import('./views/ProjectFormView.vue'))
+const ProjectView = lazyRoute(() => import('./views/ProjectView.vue'))
+const RegisterView = lazyRoute(() => import('./views/RegisterView.vue'))
+const ResetPasswordView = lazyRoute(() => import('./views/ResetPasswordView.vue'))
 
 installNavigationListeners()
 configureUnauthorizedHandler(() => {
@@ -54,6 +67,7 @@ function protectedPath() {
     || route.path === '/account/unlisted'
     || route.path === '/account/archived'
     || route.path === '/account/media'
+    || route.path === '/account/collections'
     || route.path === '/account/about'
     || route.path === '/account/exhibitions'
     || route.path === '/account/bulk'
@@ -85,7 +99,6 @@ const currentView = computed(() => {
     return AccountDashboard
   }
   if (/^\/exhibitions\/[^/]+\/?$/.test(route.path)) return ExhibitionView
-  if (/^\/project-id\/\d+\/?$/.test(route.path)) return ProjectIDRedirectView
   if (articleSlug(route.path)) return ProjectView
   if (projectSlug(route.path)) return ProjectView
   if (articleEditSlug(route.path)) return ArticleFormView
@@ -93,7 +106,6 @@ const currentView = computed(() => {
 
   switch (route.path) {
     case '/':
-    case '/archive':
       queueMicrotask(() => navigate('/projects', { replace: true, bypassGuard: true }))
       return ProjectsView
     case '/projects':
@@ -102,9 +114,6 @@ const currentView = computed(() => {
     case '/articles/':
       return ArticlesView
     case '/house':
-      return HouseView
-    case '/internal-topology':
-      queueMicrotask(() => navigate('/house', { replace: true, bypassGuard: true }))
       return HouseView
     case '/exhibitions':
     case '/exhibitions/':
@@ -136,6 +145,8 @@ const currentView = computed(() => {
       return AccountProjectIndex
     case '/account/media':
       return AccountMedia
+    case '/account/collections':
+      return AccountCollections
     case '/account/about':
       return AboutEditor
     case '/account/exhibitions':
@@ -160,6 +171,7 @@ const currentView = computed(() => {
   }
 })
 const routeKey = computed(() => route.path + route.search)
+const showOperationFlash = computed(() => operation.active)
 
 watch(() => route.path, () => {
   closeLightbox()
@@ -173,6 +185,8 @@ onMounted(loadSession)
 
 <template>
   <SiteShell><component :is="currentView" :key="routeKey" /></SiteShell>
+  <RouteLoadingFlash :active="showOperationFlash" />
+  <ActionFlash />
   <ImageLightbox />
   <ConfirmDialog />
 </template>

@@ -1,17 +1,9 @@
 export const PROJECT_TYPES = Object.freeze({
   ARTICLE: 'Article',
   DOCUMENT: 'Document',
-  COLLECTION: 'Collection',
+  PHOTOGRAPHIC: 'Photographic',
   ARTIFACT: 'Artifact',
   APPLICATION: 'Application',
-})
-
-export const PROJECT_STATUSES = Object.freeze({
-  DRAFT: 'Draft',
-  PUBLISHED: 'Published',
-  UNLISTED: 'Unlisted',
-  SCHEDULED: 'Scheduled',
-  ARCHIVED: 'Archived',
 })
 
 export const APPLICATION_STATUSES = Object.freeze({
@@ -21,8 +13,19 @@ export const APPLICATION_STATUSES = Object.freeze({
   UNAVAILABLE: 'unavailable',
 })
 
+export const PRESENTATION_PROFILES = Object.freeze({
+  STANDARD: 'standard',
+  READER: 'reader',
+  SLIDESHOW: 'slideshow',
+  VERTICAL: 'vertical',
+  GRID: 'grid',
+  FIELD: 'field',
+  CONTACT_SHEET: 'contact_sheet',
+  ARTIFACT: 'artifact',
+  APPLICATION: 'application',
+})
+
 export const PROJECT_TYPE_VALUES = Object.freeze(Object.values(PROJECT_TYPES))
-export const PROJECT_STATUS_VALUES = Object.freeze(Object.values(PROJECT_STATUSES))
 export const APPLICATION_STATUS_VALUES = Object.freeze(Object.values(APPLICATION_STATUSES))
 
 export function isApplication(project) {
@@ -52,4 +55,23 @@ export function splitHTTPURL(value, fallbackScheme = 'https://') {
 export function joinHTTPURL(scheme, address) {
   const cleanAddress = String(address || '').trim().replace(/^https?:\/\//i, '')
   return cleanAddress ? `${scheme === 'http://' ? 'http://' : 'https://'}${cleanAddress}` : ''
+}
+
+export const PUBLICATION_LIFECYCLE_VALUES = Object.freeze(['draft', 'published', 'archived'])
+export const PUBLICATION_VISIBILITY_VALUES = Object.freeze(['public', 'unlisted', 'private'])
+
+export function publicationLabel(lifecycle, visibility, publishAt = '') {
+  if (lifecycle === 'archived') return 'Archived'
+  if (lifecycle === 'draft') {
+    const at = publishAt ? new Date(publishAt).getTime() : 0
+    return at && at > Date.now() ? 'Scheduled' : 'Draft'
+  }
+  if (visibility === 'unlisted') return 'Unlisted'
+  if (visibility === 'private') return 'Private'
+  return 'Published'
+}
+
+export function projectPublicationLabel(project) {
+  const state = project?.publication || {}
+  return publicationLabel(state.lifecycle, state.visibility, state.publish_at)
 }

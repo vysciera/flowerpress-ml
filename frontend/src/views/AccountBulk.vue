@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api } from '../lib/api.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
+import { projectPublicationLabel } from '../lib/resources.js'
 import { askConfirm } from '../state/confirm.js'
 import { routeClick } from '../state/router.js'
 
@@ -12,9 +13,9 @@ const media = ref([])
 const selectedProjects = ref([])
 const selectedArticles = ref([])
 const selectedMedia = ref([])
-const projectBulk = reactive({ status: '', group: '', delete: false })
-const articleBulk = reactive({ status: '', delete: false })
-const mediaBulk = reactive({ title: '', alt_text: '', regenerate: false, delete_unused: false })
+const projectBulk = reactive({ lifecycle: '', visibility: '', delete: false })
+const articleBulk = reactive({ lifecycle: '', visibility: '', delete: false })
+const mediaBulk = reactive({ title: '', alt_text: '', regenerate: false, delete_unused: false, delete_referenced: false })
 const error = ref('')
 const message = ref('')
 const projects = computed(() => records.value.filter((item) => item.type !== 'Article'))
@@ -62,7 +63,7 @@ async function applyResourceBulk(kind) {
   try {
     const data = await api('/api/projects/bulk', {
       method: 'POST',
-      body: JSON.stringify({ ids: selection.value, status: bulk.status, group: isArticle ? '' : bulk.group, delete: bulk.delete }),
+      body: JSON.stringify({ ids: selection.value, lifecycle: bulk.lifecycle, visibility: bulk.visibility, delete: bulk.delete }),
     })
     message.value = bulk.delete ? `${data.deleted || 0} ${noun}${data.deleted === 1 ? '' : 's'} deleted.` : `${selection.value.length} ${noun}${selection.value.length === 1 ? '' : 's'} updated.`
     selection.value = []
@@ -75,10 +76,18 @@ async function applyResourceBulk(kind) {
 async function applyMedia() {
   error.value = ''
   message.value = ''
-  if (mediaBulk.delete_unused) {
+  if (mediaBulk.delete_referenced) {
+    const confirmed = await askConfirm({
+      title: 'Delete selected images and references?',
+      message: 'This permanently removes the selected image files and detaches their structured Project, Photograph, About/avatar, revision, Collection, Exhibition, and relationship references. Authored Markdown text is not rewritten. Use this to recover stale or corrupt media records that cannot otherwise be deleted.',
+      confirmLabel: 'delete images + references',
+      danger: true,
+    })
+    if (!confirmed) return
+  } else if (mediaBulk.delete_unused) {
     const confirmed = await askConfirm({
       title: 'Delete selected unused images?',
-      message: 'Only selected image records with zero project usage will be removed. Used images are preserved.',
+      message: 'Only selected image records with zero usage will be removed. Used images are preserved.',
       confirmLabel: 'delete unused selections',
       danger: true,
     })
@@ -92,6 +101,7 @@ async function applyMedia() {
     message.value = `${data.message}: ${data.updated} updated, ${data.regenerated} regenerated, ${data.deleted} deleted`
     selectedMedia.value = []
     mediaBulk.delete_unused = false
+    mediaBulk.delete_referenced = false
     await load()
   } catch (caught) {
     error.value = caught.message
@@ -117,13 +127,12 @@ onMounted(load)
           <label v-for="project in projects" :key="project.id" :class="{ selected: selectedProjects.includes(project.id) }">
             <input v-model="selectedProjects" type="checkbox" :value="project.id">
             <img :src="project.thumbnail_url || project.image_url || DEFAULT_IMAGE_URL" :alt="project.thumbnail_image?.alt_text || project.title || ''">
-            <span><strong>{{ project.title }}</strong><small>{{ project.status }} · {{ project.type }} · {{ project.group || 'ungrouped' }}</small><small>{{ project.link_url }}</small></span>
+            <span><strong>{{ project.title }}</strong><small>{{ projectPublicationLabel(project) }} · {{ project.type }}</small><small>{{ project.link_url }}</small></span>
           </label>
         </div>
         <div class="bulk-action-dock">
           <div class="form-grid">
-            <label>publication state<select v-model="projectBulk.status" :disabled="projectBulk.delete"><option value="">unchanged</option><option>Draft</option><option>Published</option><option>Unlisted</option><option>Scheduled</option><option>Archived</option></select></label>
-            <label>shared group<input v-model="projectBulk.group" :disabled="projectBulk.delete" placeholder="blank preserves current"></label>
+            <label>lifecycle<select v-model="projectBulk.lifecycle" :disabled="projectBulk.delete"><option value="">unchanged</option><option value="draft">draft</option><option value="published">published</option><option value="archived">archived</option></select></label><label>visibility<select v-model="projectBulk.visibility" :disabled="projectBulk.delete"><option value="">unchanged</option><option value="public">public</option><option value="unlisted">unlisted</option><option value="private">private</option></select></label>
           </div>
           <label class="bulk-danger-option"><input v-model="projectBulk.delete" type="checkbox"> delete selected projects</label>
           <button type="button" :class="{ 'danger-button': projectBulk.delete }" :disabled="!selectedProjects.length" @click="applyResourceBulk('project')">{{ projectBulk.delete ? 'review deletion' : `apply to ${selectedProjects.length} projects` }}</button>
@@ -137,12 +146,12 @@ onMounted(load)
           <label v-for="article in articles" :key="article.id" :class="{ selected: selectedArticles.includes(article.id) }">
             <input v-model="selectedArticles" type="checkbox" :value="article.id">
             <img :src="article.thumbnail_url || article.image_url || DEFAULT_IMAGE_URL" :alt="article.thumbnail_image?.alt_text || article.title || ''">
-            <span><strong>{{ article.title }}</strong><small>{{ article.status }} · Article</small><small>{{ article.link_url }}</small></span>
+            <span><strong>{{ article.title }}</strong><small>{{ projectPublicationLabel(article) }} · Article</small><small>{{ article.link_url }}</small></span>
           </label>
         </div>
         <div class="bulk-action-dock">
           <div class="form-grid">
-            <label>publication state<select v-model="articleBulk.status" :disabled="articleBulk.delete"><option value="">unchanged</option><option>Draft</option><option>Published</option><option>Unlisted</option><option>Scheduled</option><option>Archived</option></select></label>
+            <label>lifecycle<select v-model="articleBulk.lifecycle" :disabled="articleBulk.delete"><option value="">unchanged</option><option value="draft">draft</option><option value="published">published</option><option value="archived">archived</option></select></label><label>visibility<select v-model="articleBulk.visibility" :disabled="articleBulk.delete"><option value="">unchanged</option><option value="public">public</option><option value="unlisted">unlisted</option><option value="private">private</option></select></label>
           </div>
           <label class="bulk-danger-option"><input v-model="articleBulk.delete" type="checkbox"> delete selected articles</label>
           <button type="button" :class="{ 'danger-button': articleBulk.delete }" :disabled="!selectedArticles.length" @click="applyResourceBulk('article')">{{ articleBulk.delete ? 'review deletion' : `apply to ${selectedArticles.length} articles` }}</button>
@@ -162,8 +171,9 @@ onMounted(load)
         <div class="bulk-action-dock">
           <div class="form-grid"><label>shared title<input v-model="mediaBulk.title" placeholder="blank preserves current"></label><label>shared alt text<input v-model="mediaBulk.alt_text" placeholder="blank preserves current"></label></div>
           <label><input v-model="mediaBulk.regenerate" type="checkbox"> regenerate responsive derivatives and colour metadata</label>
-          <label class="bulk-danger-option"><input v-model="mediaBulk.delete_unused" type="checkbox"> delete selected images with zero usage</label>
-          <button type="button" :class="{ 'danger-button': mediaBulk.delete_unused }" :disabled="!selectedMedia.length" @click="applyMedia">{{ mediaBulk.delete_unused ? 'review deletion' : `apply to ${selectedMedia.length} media records` }}</button>
+          <label class="bulk-danger-option"><input v-model="mediaBulk.delete_unused" type="checkbox" :disabled="mediaBulk.delete_referenced"> delete selected images with zero usage</label>
+          <label class="bulk-danger-option"><input v-model="mediaBulk.delete_referenced" type="checkbox" :disabled="mediaBulk.delete_unused"> delete selected images + all references</label>
+          <button type="button" :class="{ 'danger-button': mediaBulk.delete_unused || mediaBulk.delete_referenced }" :disabled="!selectedMedia.length" @click="applyMedia">{{ mediaBulk.delete_unused || mediaBulk.delete_referenced ? 'review deletion' : `apply to ${selectedMedia.length} media records` }}</button>
         </div>
       </section>
     </template>

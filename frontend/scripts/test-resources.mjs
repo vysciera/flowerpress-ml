@@ -2,16 +2,16 @@ import assert from 'node:assert/strict'
 import {
   APPLICATION_STATUSES,
   APPLICATION_STATUS_VALUES,
-  PROJECT_STATUS_VALUES,
   canLaunchApplication,
+  publicationLabel,
   joinHTTPURL,
   projectActions,
   splitHTTPURL,
 } from '../src/lib/resources.js'
 
-const regular = { type: 'Collection', link_url: '/projects/collection' }
+const regular = { type: 'Document', link_url: '/projects/document' }
 assert.deepEqual(projectActions(regular), [
-  { key: 'view', label: 'view →', href: '/projects/collection', external: false },
+  { key: 'view', label: 'view →', href: '/projects/document', external: false },
 ])
 
 const online = {
@@ -35,8 +35,9 @@ assert.deepEqual(splitHTTPURL('example.test'), { scheme: 'https://', address: 'e
 assert.equal(joinHTTPURL('http://', 'https://example.test/path'), 'http://example.test/path')
 assert.equal(joinHTTPURL('https://', ''), '')
 
-assert.ok(PROJECT_STATUS_VALUES.includes('Draft'))
-assert.ok(PROJECT_STATUS_VALUES.includes('Archived'))
+assert.equal(publicationLabel('draft', 'private'), 'Draft')
+assert.equal(publicationLabel('archived', 'public'), 'Archived')
+assert.equal(publicationLabel('published', 'unlisted'), 'Unlisted')
 assert.deepEqual(APPLICATION_STATUS_VALUES, ['online', 'starting', 'offline', 'unavailable'])
 
 console.log('checked resource rules and URL helpers')

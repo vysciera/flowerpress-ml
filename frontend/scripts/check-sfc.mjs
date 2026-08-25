@@ -82,6 +82,7 @@ for (const file of vueFiles) {
   checkImports(script, file)
 
   const template = source.match(/<template>([\s\S]*?)<\/template>/)?.[1] || ''
+  if (/\bsrc=[\"']\/favicon\.ico[\"']/.test(template)) errors.push(`${file}: dynamic favicon must use a bound :src so Vite does not emit /favicon.ico?import`)
   for (const match of template.matchAll(/\{\{([\s\S]*?)\}\}/g)) checkExpression(match[1], `${file} interpolation`)
   for (const match of template.matchAll(/\s(?:v-if|v-else-if|:[\w-]+|v-bind:[\w-]+)="([^"]*)"/g)) checkExpression(match[1], `${file} binding`)
   for (const match of template.matchAll(/\sv-for="([^"]*)"/g)) {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -24,14 +25,15 @@ func (s *Server) listProjectRevisions(w http.ResponseWriter, r *http.Request, _ 
 	}
 	revisions := s.store.ProjectRevisions(project.ID)
 	type revisionResponse struct {
-		ID        int64               `json:"id"`
-		Label     string              `json:"label"`
-		CreatedAt time.Time           `json:"created_at"`
-		Project   store.PublicProject `json:"project"`
+		ID                 int64                      `json:"id"`
+		Label              string                     `json:"label"`
+		CreatedAt          time.Time                  `json:"created_at"`
+		Project            store.PublicProject        `json:"project"`
+		ContentMemberships []store.ResourceMembership `json:"content_memberships,omitempty"`
 	}
 	out := make([]revisionResponse, 0, len(revisions))
 	for _, revision := range revisions {
-		out = append(out, revisionResponse{ID: revision.ID, Label: revision.Label, CreatedAt: revision.CreatedAt, Project: revision.Snapshot.Public()})
+		out = append(out, revisionResponse{ID: revision.ID, Label: revision.Label, CreatedAt: revision.CreatedAt, Project: revision.Snapshot.Public(), ContentMemberships: revision.ContentMemberships})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revisions": out})
 }
@@ -97,6 +99,10 @@ func (s *Server) uploadMedia(w http.ResponseWriter, r *http.Request, user store.
 		writeError(w, http.StatusUnprocessableEntity, "select at least one image")
 		return
 	}
+	// Serialize filesystem/MediaAsset mutations so orphan collection and file
+	// replacement never observe a half-finished upload.
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
 	assets := make([]store.PublicMediaAsset, 0, len(files))
 	deduplicated := 0
 	for _, file := range files {
@@ -107,7 +113,8 @@ func (s *Server) uploadMedia(w http.ResponseWriter, r *http.Request, user store.
 		}
 		asset, duplicate, err := s.registerProcessedMedia(path, file.Filename, "", "")
 		if err != nil {
-			removeUpload(s.config.DataDir, path)
+			// registerProcessedMedia compensates the original and derivative files
+			// when the SQLite registration fails.
 			s.internalError(w, err)
 			return
 		}
@@ -130,15 +137,6 @@ func (s *Server) replaceMedia(w http.ResponseWriter, r *http.Request, user store
 		writeError(w, http.StatusBadRequest, "media id is invalid")
 		return
 	}
-	asset, err := s.store.MediaAssetByID(id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "media not found")
-		return
-	}
-	if err != nil {
-		s.internalError(w, err)
-		return
-	}
 	if !s.parseMultipart(w, r, s.config.MaxUploadRequestBytes, 16<<20, "invalid replacement upload") {
 		return
 	}
@@ -147,6 +145,18 @@ func (s *Server) replaceMedia(w http.ResponseWriter, r *http.Request, user store
 	files = append(files, r.MultipartForm.File["images"]...)
 	if len(files) != 1 {
 		writeError(w, http.StatusUnprocessableEntity, "select exactly one replacement image")
+		return
+	}
+
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
+	asset, err := s.store.MediaAssetByID(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "media not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, err)
 		return
 	}
 	temporaryPath, err := s.saveImage(files[0], "media-replacements")
@@ -159,9 +169,25 @@ func (s *Server) replaceMedia(w http.ResponseWriter, r *http.Request, user store
 		writeError(w, http.StatusUnprocessableEntity, "replacement image must use the same file type as the original")
 		return
 	}
+
+	// Move the complete current physical representation out of the public tree
+	// before touching it. If processing or SQLite persistence fails we remove the
+	// replacement and atomically restore the old original/derivatives/poster.
+	quarantine, err := s.quarantineUploadPaths(storedPathsForMedia(asset)...)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			quarantine.rollback()
+		}
+	}()
+
 	temporaryAbsolute := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(temporaryPath))
 	currentAbsolute := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(asset.Path))
-	if err := os.MkdirAll(filepath.Dir(currentAbsolute), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(currentAbsolute), 0o750); err != nil {
 		s.internalError(w, err)
 		return
 	}
@@ -169,18 +195,28 @@ func (s *Server) replaceMedia(w http.ResponseWriter, r *http.Request, user store
 		s.internalError(w, err)
 		return
 	}
-	s.removeProcessedImage(asset.Derivatives, asset.PosterPath)
 	processed := s.processSavedImage(asset.Path)
+	if processed.SizeBytes <= 0 || processed.Width <= 0 || processed.Height <= 0 {
+		removeUpload(s.config.DataDir, asset.Path)
+		s.removeProcessedImage(processed.Derivatives, processed.PosterPath)
+		writeError(w, http.StatusUnprocessableEntity, "replacement image could not be processed")
+		return
+	}
 	updated, err := s.store.ReplaceMediaAssetFile(id, files[0].Filename, processed.Width, processed.Height, processed.SizeBytes, processed.Status, processed.SHA256, processed.ColorProfile, processed.Derivatives, processed.Animated, processed.FrameCount, processed.DurationMS, processed.PosterPath)
 	if err != nil {
+		removeUpload(s.config.DataDir, asset.Path)
+		s.removeProcessedImage(processed.Derivatives, processed.PosterPath)
 		s.internalError(w, err)
 		return
 	}
+	if err := quarantine.commit(); err != nil {
+		// Durable state already points at the replacement. A failed quarantine
+		// purge is safe and will be surfaced by the orphan scanner.
+		s.config.Logger.Warn("could not purge media replacement quarantine", "error", err)
+	}
+	committed = true
 	s.audit(user, "replace", "media", strconv.FormatInt(id, 10), map[string]any{"sha256": updated.SHA256})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"message": "media file replaced",
-		"media":   s.publicMediaAsset(updated),
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "media file replaced", "media": s.publicMediaAsset(updated)})
 }
 
 func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -189,26 +225,125 @@ func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request, user store.
 		writeError(w, http.StatusBadRequest, "media id is invalid")
 		return
 	}
-	var path string
-	for _, asset := range s.store.MediaAssets() {
-		if asset.ID == id {
-			path = asset.Path
-			break
-		}
-	}
-	if path == "" {
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
+	asset, err := s.store.MediaAssetByID(id)
+	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "media not found")
 		return
 	}
-	asset, err := s.store.DeleteMediaAsset(path)
 	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	if s.store.IsMediaPathUsed(asset.Path) {
+		writeError(w, http.StatusConflict, "media asset is still in use")
+		return
+	}
+	quarantine, err := s.quarantineUploadPaths(storedPathsForMedia(asset)...)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	deleted, err := s.store.DeleteMediaAssets([]int64{id})
+	if err != nil {
+		quarantine.rollback()
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
-	removeUpload(s.config.DataDir, asset.Path)
-	s.removeProcessedImage(asset.Derivatives, asset.PosterPath)
-	s.audit(user, "delete", "media", strconv.FormatInt(id, 10), map[string]any{"path": asset.Path})
+	if err := quarantine.commit(); err != nil {
+		s.config.Logger.Warn("could not purge deleted media quarantine", "error", err)
+	}
+	path := asset.Path
+	if len(deleted) == 1 {
+		path = deleted[0].Path
+	}
+	s.audit(user, "delete", "media", strconv.FormatInt(id, 10), map[string]any{"path": path})
 	writeJSON(w, http.StatusOK, map[string]string{"message": "media deleted"})
+}
+
+type archiveMissingUploadError struct {
+	Path string
+}
+
+func (e archiveMissingUploadError) Error() string {
+	return fmt.Sprintf("archive export blocked: required upload %s is missing; run archive repair before exporting", e.Path)
+}
+
+func archiveRequiredOriginalPaths(content store.ContentExport) map[string]struct{} {
+	required := map[string]struct{}{}
+	add := func(raw string) {
+		path := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(raw), "/"))
+		if path != "" {
+			required[path] = struct{}{}
+		}
+	}
+	add(content.OwnerAvatarPath)
+	add(content.About.ImagePath)
+	add(content.About.DraftImagePath)
+	for _, asset := range content.MediaAssets {
+		add(asset.Path)
+	}
+	addProject := func(project store.Project) {
+		for _, image := range project.Images {
+			add(image.Path)
+		}
+		for _, asset := range project.Assets {
+			add(asset.Path)
+			for _, version := range asset.Versions {
+				add(version.Path)
+			}
+		}
+		if project.PublishedVersion != nil {
+			for _, image := range project.PublishedVersion.Images {
+				add(image.Path)
+			}
+			for _, asset := range project.PublishedVersion.Assets {
+				add(asset.Path)
+				for _, version := range asset.Versions {
+					add(version.Path)
+				}
+			}
+		}
+	}
+	for _, project := range content.Projects {
+		addProject(project)
+	}
+	return required
+}
+
+func missingArchiveStoragePaths(content store.ContentExport, uploadsRoot string) []string {
+	paths := map[string]struct{}{}
+	add := func(raw string) {
+		path := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(raw), "/"))
+		if path != "" {
+			paths[path] = struct{}{}
+		}
+	}
+	add(content.OwnerAvatarPath)
+	add(content.About.ImagePath)
+	add(content.About.DraftImagePath)
+	for _, asset := range content.MediaAssets {
+		add(asset.Path)
+		add(asset.PosterPath)
+		for _, derivative := range asset.Derivatives {
+			add(derivative.Path)
+		}
+	}
+	for _, project := range content.Projects {
+		for _, path := range project.AllStoredPaths() {
+			add(path)
+		}
+	}
+	missing := make([]string, 0)
+	for path := range paths {
+		info, err := os.Stat(filepath.Join(uploadsRoot, filepath.FromSlash(path)))
+		if err != nil || info.IsDir() {
+			missing = append(missing, path)
+		}
+	}
+	sort.Strings(missing)
+	return missing
 }
 
 func (s *Server) writeAccountArchive(destination io.Writer) error {
@@ -230,6 +365,7 @@ func (s *Server) writeAccountArchive(destination io.Writer) error {
 	}
 
 	seen := map[string]struct{}{}
+	required := archiveRequiredOriginalPaths(content)
 	paths := []string{content.OwnerAvatarPath, content.About.ImagePath, content.About.DraftImagePath, "site/favicon.ico"}
 	for _, publicAsset := range s.store.MediaAssets() {
 		asset, err := s.store.MediaAssetByID(publicAsset.ID)
@@ -256,6 +392,10 @@ func (s *Server) writeAccountArchive(destination io.Writer) error {
 		absolute := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(clean))
 		file, err := os.Open(absolute)
 		if err != nil {
+			if _, mustExist := required[clean]; mustExist {
+				_ = archive.Close()
+				return archiveMissingUploadError{Path: clean}
+			}
 			continue
 		}
 		zipEntry, createErr := archive.Create("uploads/" + clean)
@@ -281,6 +421,11 @@ func (s *Server) exportAccountContent(w http.ResponseWriter, r *http.Request, _ 
 	defer os.Remove(name)
 	defer temporary.Close()
 	if err := s.writeAccountArchive(temporary); err != nil {
+		var missing archiveMissingUploadError
+		if errors.As(err, &missing) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		s.config.Logger.Error("site archive export failed", "error", err)
 		s.internalError(w, err)
 		return
@@ -372,16 +517,21 @@ func (s *Server) restoreArchiveReader(w http.ResponseWriter, archive *zip.Reader
 		writeError(w, http.StatusBadRequest, "content manifest is missing")
 		return false
 	}
-	backupDir := filepath.Join(s.config.DataDir, "backups")
-	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+	if err := store.ValidateContentExport(content); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("restore manifest failed integrity validation: %v", err))
+		return false
+	}
+	tag := time.Now().UTC().Format("20060102T150405.000000000Z")
+	stagingRoot := filepath.Join(s.config.DataDir, ".archive-restore-"+tag)
+	stagingUploads := filepath.Join(stagingRoot, "uploads")
+	if err := os.MkdirAll(stagingUploads, 0o750); err != nil {
 		s.internalError(w, err)
 		return false
 	}
-	backupPath := filepath.Join(backupDir, "pre-restore-"+time.Now().UTC().Format("20060102T150405Z")+".sqlite")
-	if err := s.store.Backup(backupPath); err != nil {
-		s.internalError(w, fmt.Errorf("create pre-restore backup: %w", err))
-		return false
-	}
+	defer os.RemoveAll(stagingRoot)
+
+	// Extract into an isolated tree first. Restores replace the upload tree as
+	// a unit; they must never merge with stale files from the current site.
 	for _, item := range archive.File {
 		relative, ok := safeArchivePath(item.Name)
 		if !ok || item.FileInfo().IsDir() {
@@ -392,8 +542,8 @@ func (s *Server) restoreArchiveReader(w http.ResponseWriter, archive *zip.Reader
 			writeError(w, http.StatusBadRequest, "could not read an archived upload")
 			return false
 		}
-		absolute := filepath.Join(s.config.DataDir, "uploads", relative)
-		if err := os.MkdirAll(filepath.Dir(absolute), 0o755); err != nil {
+		absolute := filepath.Join(stagingUploads, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(absolute), 0o750); err != nil {
 			_ = source.Close()
 			s.internalError(w, err)
 			return false
@@ -414,8 +564,58 @@ func (s *Server) restoreArchiveReader(w http.ResponseWriter, archive *zip.Reader
 			return false
 		}
 	}
+	missing := missingArchiveStoragePaths(content, stagingUploads)
+
+	backupDir := filepath.Join(s.config.DataDir, "backups")
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		s.internalError(w, err)
+		return false
+	}
+	backupPath := filepath.Join(backupDir, "pre-restore-"+time.Now().UTC().Format("20060102T150405Z")+".sqlite")
+	if err := s.store.Backup(backupPath); err != nil {
+		s.internalError(w, fmt.Errorf("create pre-restore backup: %w", err))
+		return false
+	}
+
+	currentUploads := filepath.Join(s.config.DataDir, "uploads")
+	oldUploads := filepath.Join(s.config.DataDir, ".uploads-before-archive-restore-"+tag)
+	hadUploads := false
+	if _, err := os.Stat(currentUploads); err == nil {
+		hadUploads = true
+		if err := os.Rename(currentUploads, oldUploads); err != nil {
+			s.internalError(w, err)
+			return false
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		s.internalError(w, err)
+		return false
+	}
+	rollbackUploads := func() {
+		_ = os.RemoveAll(currentUploads)
+		if hadUploads {
+			_ = os.Rename(oldUploads, currentUploads)
+		}
+	}
+	if err := os.Rename(stagingUploads, currentUploads); err != nil {
+		rollbackUploads()
+		s.internalError(w, err)
+		return false
+	}
+
 	if err := s.store.RestoreContent(content); err != nil {
+		rollbackUploads()
 		writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("restore failed: %v", err))
+		return false
+	}
+
+	// Older or externally damaged archives can contain a valid content
+	// manifest while omitting one or more referenced files. Reconcile those
+	// references immediately: absent originals are detached and absent
+	// derivatives are cleared for regeneration instead of leaving undeletable
+	// ghost Media/Photograph rows behind.
+	reconciled, err := s.store.ReconcileMissingStorage(missing)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("content restored but missing-file reconciliation failed: %v", err))
 		return false
 	}
 	if err := s.store.IntegrityCheck(); err != nil {
@@ -424,8 +624,13 @@ func (s *Server) restoreArchiveReader(w http.ResponseWriter, archive *zip.Reader
 	}
 	repaired, failed := s.repairArchiveAssets()
 	issues, health := s.healthReport()
-	s.audit(user, "restore", "archive", "", map[string]any{"pre_restore_backup": filepath.Base(backupPath), "repaired": repaired, "repair_failed": failed, "health": health})
-	writeJSON(w, http.StatusOK, map[string]any{"message": "content restored, verified, and repaired", "repaired": repaired, "repair_failed": failed, "health": health, "issues": issues})
+	_ = os.RemoveAll(oldUploads)
+	s.audit(user, "restore", "archive", "", map[string]any{"pre_restore_backup": filepath.Base(backupPath), "reconciled": reconciled, "repaired": repaired, "repair_failed": failed, "health": health})
+	message := "content restored, verified, and repaired"
+	if len(reconciled.MissingPaths) > 0 {
+		message = fmt.Sprintf("content restored; reconciled %d missing archived file reference(s), then verified and repaired", len(reconciled.MissingPaths))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": message, "reconciled": reconciled, "repaired": repaired, "repair_failed": failed, "health": health, "issues": issues})
 	return true
 }
 
@@ -492,6 +697,11 @@ func (s *Server) createLocalBackup(w http.ResponseWriter, _ *http.Request, user 
 	defer os.Remove(name)
 	if err := s.writeAccountArchive(temporary); err != nil {
 		_ = temporary.Close()
+		var missing archiveMissingUploadError
+		if errors.As(err, &missing) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		s.internalError(w, err)
 		return
 	}

@@ -367,7 +367,14 @@ func (s *Server) registerProcessedMedia(path, originalName, title, altText strin
 		ColorProfile: processed.ColorProfile, Derivatives: processed.Derivatives, Animated: processed.Animated,
 		FrameCount: processed.FrameCount, DurationMS: processed.DurationMS, PosterPath: processed.PosterPath,
 	})
-	return asset, false, err
+	if err != nil {
+		// The database is authoritative. A failed registration must not leave an
+		// untracked original, responsive derivatives, or GIF poster behind.
+		removeUpload(s.config.DataDir, path)
+		s.removeProcessedImage(processed.Derivatives, processed.PosterPath)
+		return store.MediaAsset{}, false, err
+	}
+	return asset, false, nil
 }
 
 func (s *Server) refreshMediaAsset(asset store.MediaAsset) (store.MediaAsset, error) {

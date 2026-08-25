@@ -17,6 +17,8 @@ func (s *Store) SaveAbout(about AboutPage) (AboutPage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.appendAboutRevisionLocked(s.database.About, "saved")
+	about.Visibility = NormalizeAboutVisibility(about.Visibility)
+	about.DraftVisibility = NormalizeAboutVisibility(about.DraftVisibility)
 	about.ImageMetadata.Title = strings.TrimSpace(about.ImageMetadata.Title)
 	if strings.TrimSpace(about.ImagePath) != "" && about.ImageMetadata.Title == "" {
 		about.ImageMetadata.Title = "untitled"
@@ -41,7 +43,7 @@ func (s *Store) SaveAbout(about AboutPage) (AboutPage, error) {
 	}
 	about.UpdatedAt = time.Now().UTC()
 	s.database.About = about
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistAboutLocked(); err != nil {
 		return AboutPage{}, err
 	}
 	return about, nil

@@ -13,6 +13,11 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/api': backendTarget,
         '/uploads': backendTarget,
+        '/robots.txt': backendTarget,
+        '/sitemap.xml': backendTarget,
+        '/feed.xml': backendTarget,
+        '/site.webmanifest': backendTarget,
+        '^/favicon\\.ico$': backendTarget,
       },
     },
   }

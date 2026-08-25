@@ -166,42 +166,54 @@ func (a ProjectAsset) Public(projectKey string) PublicProjectAsset {
 }
 
 type ProjectPublication struct {
-	RouteCaptured         bool           `json:"route_captured,omitempty"`
-	AccessCaptured        bool           `json:"access_captured,omitempty"`
-	ResourceName          string         `json:"resource_name"`
-	Slug                  string         `json:"slug,omitempty"`
-	SlugHistory           []string       `json:"slug_history,omitempty"`
-	Title                 string         `json:"title"`
-	DateYear              string         `json:"date_year"`
-	Description           string         `json:"description"`
-	Text                  string         `json:"text"`
-	Type                  string         `json:"type"`
-	SortOrder             int            `json:"sort_order,omitempty"`
-	Group                 string         `json:"group,omitempty"`
-	CollectionView        string         `json:"collection_view"`
-	ReadingMode           string         `json:"reading_mode"`
-	ArtifactLayout        string         `json:"artifact_layout,omitempty"`
-	ArtifactSubtype       string         `json:"artifact_subtype,omitempty"`
-	ApplicationID         string         `json:"application_id,omitempty"`
-	ApplicationURL        string         `json:"application_url,omitempty"`
-	ApplicationStatus     string         `json:"application_status,omitempty"`
-	HideArtifactImageInfo bool           `json:"hide_artifact_image_info,omitempty"`
-	HideBacklinks         bool           `json:"hide_backlinks,omitempty"`
-	ParentProjectID       int64          `json:"parent_project_id,omitempty"`
-	PreviousProjectID     int64          `json:"previous_project_id,omitempty"`
-	NextProjectID         int64          `json:"next_project_id,omitempty"`
-	RelatedProjectIDs     []int64        `json:"related_project_ids,omitempty"`
-	Images                []ProjectImage `json:"images,omitempty"`
-	Assets                []ProjectAsset `json:"assets,omitempty"`
-	ThumbnailPath         string         `json:"thumbnail_path,omitempty"`
-	ThumbnailImageID      string         `json:"thumbnail_image_id,omitempty"`
-	PasswordHash          string         `json:"password_hash,omitempty"`
-	PasswordHint          string         `json:"password_hint,omitempty"`
-	PublishedAt           time.Time      `json:"published_at"`
+	RouteCaptured           bool                 `json:"route_captured,omitempty"`
+	AccessCaptured          bool                 `json:"access_captured,omitempty"`
+	ResourceName            string               `json:"resource_name"`
+	Slug                    string               `json:"slug,omitempty"`
+	SlugHistory             []string             `json:"slug_history,omitempty"`
+	Title                   string               `json:"title"`
+	DateYear                string               `json:"date_year"`
+	Description             string               `json:"description"`
+	Text                    string               `json:"text"`
+	Type                    string               `json:"type"`
+	SortOrder               int                  `json:"sort_order,omitempty"`
+	PresentationProfile     string               `json:"presentation_profile,omitempty"`
+	AlternatePresentations  []string             `json:"alternate_presentations,omitempty"`
+	PhotographicGridColumns int                  `json:"photographic_grid_columns,omitempty"`
+	ReadingMode             string               `json:"reading_mode"`
+	ArtifactLayout          string               `json:"artifact_layout,omitempty"`
+	ArtifactSubtype         string               `json:"artifact_subtype,omitempty"`
+	ApplicationID           string               `json:"application_id,omitempty"`
+	ApplicationURL          string               `json:"application_url,omitempty"`
+	ApplicationStatus       string               `json:"application_status,omitempty"`
+	HideArtifactImageInfo   bool                 `json:"hide_artifact_image_info,omitempty"`
+	HideBacklinks           bool                 `json:"hide_backlinks,omitempty"`
+	Discovery               DiscoveryMetadata    `json:"discovery,omitempty"`
+	ParentProjectID         int64                `json:"parent_project_id,omitempty"`
+	PreviousProjectID       int64                `json:"previous_project_id,omitempty"`
+	NextProjectID           int64                `json:"next_project_id,omitempty"`
+	RelatedProjectIDs       []int64              `json:"related_project_ids,omitempty"`
+	ContentMemberships      []ResourceMembership `json:"content_memberships,omitempty"`
+	Images                  []ProjectImage       `json:"images,omitempty"`
+	Assets                  []ProjectAsset       `json:"assets,omitempty"`
+	ThumbnailPath           string               `json:"thumbnail_path,omitempty"`
+	ThumbnailImageID        string               `json:"thumbnail_image_id,omitempty"`
+	PasswordHash            string               `json:"password_hash,omitempty"`
+	PasswordHint            string               `json:"password_hint,omitempty"`
+	Publication             PublicationState     `json:"publication,omitempty"`
+	PublishedAt             time.Time            `json:"published_at"`
 }
 
 func PublicationFromProject(p Project) *ProjectPublication {
-	return &ProjectPublication{RouteCaptured: true, AccessCaptured: true, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title, DateYear: p.DateYear, Description: p.Description, Text: p.Text, Type: p.Type, SortOrder: p.SortOrder, Group: p.Group, CollectionView: p.CollectionView, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, ApplicationID: p.ApplicationID, ApplicationURL: p.ApplicationURL, ApplicationStatus: p.ApplicationStatus, HideArtifactImageInfo: p.HideArtifactImageInfo, HideBacklinks: p.HideBacklinks, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID, NextProjectID: p.NextProjectID, RelatedProjectIDs: append([]int64(nil), p.RelatedProjectIDs...), Images: append([]ProjectImage(nil), p.Images...), Assets: append([]ProjectAsset(nil), p.Assets...), ThumbnailPath: p.ThumbnailPath, ThumbnailImageID: p.ThumbnailImageID, PasswordHash: p.PasswordHash, PasswordHint: p.PasswordHint, PublishedAt: time.Now().UTC()}
+	return PublicationFromProjectWithContents(p, nil)
+}
+
+func PublicationFromProjectWithContents(p Project, memberships []ResourceMembership) *ProjectPublication {
+	contents := make([]ResourceMembership, 0, len(memberships))
+	for _, membership := range memberships {
+		contents = append(contents, cloneMembership(membership))
+	}
+	return &ProjectPublication{RouteCaptured: true, AccessCaptured: true, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title, DateYear: p.DateYear, Description: p.Description, Text: p.Text, Type: p.Type, SortOrder: p.SortOrder, PresentationProfile: p.PresentationProfile, AlternatePresentations: append([]string(nil), p.AlternatePresentations...), PhotographicGridColumns: p.PhotographicGridColumns, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, ApplicationID: p.ApplicationID, ApplicationURL: p.ApplicationURL, ApplicationStatus: p.ApplicationStatus, HideArtifactImageInfo: p.HideArtifactImageInfo, HideBacklinks: p.HideBacklinks, Discovery: p.Discovery, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID, NextProjectID: p.NextProjectID, RelatedProjectIDs: append([]int64(nil), p.RelatedProjectIDs...), ContentMemberships: contents, Images: append([]ProjectImage(nil), p.Images...), Assets: append([]ProjectAsset(nil), p.Assets...), ThumbnailPath: p.ThumbnailPath, ThumbnailImageID: p.ThumbnailImageID, PasswordHash: p.PasswordHash, PasswordHint: p.PasswordHint, Publication: p.Publication, PublishedAt: time.Now().UTC()}
 }
 
 func (p Project) PublishedCopy() Project {
@@ -220,8 +232,9 @@ func (p Project) PublishedCopy() Project {
 	p.Text = v.Text
 	p.Type = v.Type
 	p.SortOrder = v.SortOrder
-	p.Group = v.Group
-	p.CollectionView = v.CollectionView
+	p.PresentationProfile = v.PresentationProfile
+	p.AlternatePresentations = append([]string(nil), v.AlternatePresentations...)
+	p.PhotographicGridColumns = v.PhotographicGridColumns
 	p.ReadingMode = v.ReadingMode
 	p.ArtifactLayout = v.ArtifactLayout
 	p.ArtifactSubtype = v.ArtifactSubtype
@@ -230,6 +243,7 @@ func (p Project) PublishedCopy() Project {
 	p.ApplicationStatus = v.ApplicationStatus
 	p.HideArtifactImageInfo = v.HideArtifactImageInfo
 	p.HideBacklinks = v.HideBacklinks
+	p.Discovery = v.Discovery
 	p.ParentProjectID = v.ParentProjectID
 	p.PreviousProjectID = v.PreviousProjectID
 	p.NextProjectID = v.NextProjectID
@@ -242,21 +256,27 @@ func (p Project) PublishedCopy() Project {
 		p.PasswordHash = v.PasswordHash
 		p.PasswordHint = v.PasswordHint
 	}
-	p.Status = ProjectStatusPublished
+	if publicationStatePresent(v.Publication) {
+		p.Publication = v.Publication
+	}
 	p.normalize()
 	return p
 }
 
 func (p Project) PublicPublished() PublicProject { return p.PublishedCopy().Public() }
 
-// SiteSettings controls the optional featured archive arrangement.
+// SiteSettings controls optional project/article showcases plus site-level display metadata.
 type SiteSettings struct {
 	SiteTitle            string    `json:"site_title,omitempty"`
+	SiteDescription      string    `json:"site_description,omitempty"`
+	SearchVisibility     string    `json:"search_visibility,omitempty"`
+	RobotsExtra          string    `json:"robots_extra,omitempty"`
+	DefaultShareImageURL string    `json:"default_share_image_url,omitempty"`
+	FeedMode             string    `json:"feed_mode,omitempty"`
 	Intro                string    `json:"intro,omitempty"`
+	ArticleIntro         string    `json:"article_intro,omitempty"`
 	FeaturedProjectIDs   []int64   `json:"featured_project_ids,omitempty"`
-	FeaturedExhibitionID int64     `json:"featured_exhibition_id,omitempty"`
-	HouseDescription     string    `json:"house_description,omitempty"`
-	HouseDate            string    `json:"house_date,omitempty"`
+	FeaturedArticleIDs   []int64   `json:"featured_article_ids,omitempty"`
 	ProjectIndexLayout   string    `json:"project_index_layout,omitempty"`
 	UpdatedAt            time.Time `json:"updated_at,omitempty"`
 }
@@ -304,7 +324,7 @@ func (s *Store) SaveContactSheetPresets(presets []ContactSheetPreset) ([]Contact
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.database.ContactSheetPresets = cleaned
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistContactSheetPresetsLocked(); err != nil {
 		return nil, err
 	}
 	out := make([]ContactSheetPreset, len(cleaned))
@@ -331,8 +351,11 @@ func (s *Store) Settings() SiteSettings {
 	if strings.TrimSpace(out.SiteTitle) == "" {
 		out.SiteTitle = "new origami."
 	}
+	out.SearchVisibility = NormalizeSearchVisibility(out.SearchVisibility)
+	out.FeedMode = NormalizeFeedMode(out.FeedMode)
 	out.ProjectIndexLayout = normalizeProjectIndexLayout(out.ProjectIndexLayout)
 	out.FeaturedProjectIDs = append([]int64(nil), out.FeaturedProjectIDs...)
+	out.FeaturedArticleIDs = append([]int64(nil), out.FeaturedArticleIDs...)
 	return out
 }
 func (s *Store) SaveSettings(settings SiteSettings) (SiteSettings, error) {
@@ -342,20 +365,25 @@ func (s *Store) SaveSettings(settings SiteSettings) (SiteSettings, error) {
 	if settings.SiteTitle == "" {
 		settings.SiteTitle = "new origami."
 	}
+	settings.SiteDescription = strings.TrimSpace(settings.SiteDescription)
+	settings.SearchVisibility = NormalizeSearchVisibility(settings.SearchVisibility)
+	settings.RobotsExtra = strings.TrimSpace(settings.RobotsExtra)
+	settings.DefaultShareImageURL = strings.TrimSpace(settings.DefaultShareImageURL)
+	settings.FeedMode = NormalizeFeedMode(settings.FeedMode)
+	if len(settings.SiteDescription) > 1000 || len(settings.RobotsExtra) > 8000 {
+		return SiteSettings{}, errors.New("site discovery settings are too long")
+	}
+	if settings.DefaultShareImageURL != "" && !validDiscoveryURL(settings.DefaultShareImageURL) {
+		return SiteSettings{}, errors.New("default share image URL must be an absolute HTTP(S) URL or site-relative path")
+	}
 	settings.Intro = strings.TrimSpace(settings.Intro)
-	settings.HouseDescription = strings.TrimSpace(settings.HouseDescription)
-	settings.HouseDate = strings.TrimSpace(settings.HouseDate)
+	settings.ArticleIntro = strings.TrimSpace(settings.ArticleIntro)
 	settings.ProjectIndexLayout = normalizeProjectIndexLayout(settings.ProjectIndexLayout)
-	if len(settings.HouseDescription) > 2000 {
-		return SiteSettings{}, errors.New("house node description is too long")
-	}
-	if len(settings.HouseDate) > 120 {
-		return SiteSettings{}, errors.New("house node date is too long")
-	}
 	settings.FeaturedProjectIDs = uniqueInt64s(settings.FeaturedProjectIDs, 0)
+	settings.FeaturedArticleIDs = uniqueInt64s(settings.FeaturedArticleIDs, 0)
 	settings.UpdatedAt = time.Now().UTC()
 	s.database.SiteSettings = settings
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistNamedSettingLocked("site_settings", settings); err != nil {
 		return SiteSettings{}, err
 	}
 	return settings, nil
@@ -385,23 +413,41 @@ func (s *Store) SaveRehearsal(r RestoreRehearsal) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.database.LastRestoreRehearsal = r
-	return s.saveLocked()
+	return s.persistNamedSettingLocked("last_restore_rehearsal", r)
 }
 
-func (s *Store) FeaturedProjects() []PublicProject {
-	settings := s.Settings()
+func (s *Store) featuredResources(ids []int64, kind string) []PublicProject {
 	all := s.Projects(true)
 	by := map[int64]Project{}
 	for _, p := range all {
 		by[p.ID] = p
 	}
-	out := make([]PublicProject, 0, len(settings.FeaturedProjectIDs))
-	for _, id := range settings.FeaturedProjectIDs {
-		if p, ok := by[id]; ok && p.IsListed(time.Now().UTC()) {
-			out = append(out, p.PublicPublished())
+	out := make([]PublicProject, 0, len(ids))
+	now := time.Now().UTC()
+	for _, id := range ids {
+		p, ok := by[id]
+		if !ok || !p.IsListed(now) {
+			continue
 		}
+		if kind == ProjectTypeArticle && p.Type != ProjectTypeArticle {
+			continue
+		}
+		if kind != ProjectTypeArticle && p.Type == ProjectTypeArticle {
+			continue
+		}
+		out = append(out, p.PublicPublished())
 	}
 	return out
+}
+
+func (s *Store) FeaturedProjects() []PublicProject {
+	settings := s.Settings()
+	return s.featuredResources(settings.FeaturedProjectIDs, ProjectTypeDocument)
+}
+
+func (s *Store) FeaturedArticles() []PublicProject {
+	settings := s.Settings()
+	return s.featuredResources(settings.FeaturedArticleIDs, ProjectTypeArticle)
 }
 
 func sortAssets(items []ProjectAsset) {
@@ -503,5 +549,5 @@ func (s *Store) UpdateProjectAssetDerivatives(projectID int64, assetID, playback
 	if !updated {
 		return ErrNotFound
 	}
-	return s.saveLocked()
+	return s.persistProjectLocked(projectID, false)
 }

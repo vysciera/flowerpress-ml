@@ -95,7 +95,7 @@ function returnToPrevious() {
 
 onMounted(() => {
   const from = String(window.history.state?.from || '')
-  returnPath.value = from.startsWith('/') && !from.startsWith('/house') && !from.startsWith('/internal-topology') ? from : '/projects'
+  returnPath.value = from.startsWith('/') && !from.startsWith('/house') ? from : '/projects'
   document.title = 'house — new origami.'
   let robots = document.querySelector('meta[name="robots"]')
   if (!robots) {

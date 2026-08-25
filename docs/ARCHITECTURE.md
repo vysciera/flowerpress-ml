@@ -18,7 +18,11 @@ Browser
 - `internal/httpapi`: routes, authorization, rate limits, upload validation, media processing, archive diagnostics, export/restore.
 - `internal/store`: normalized domain state, route invariants, revisions, audits, SQLite transactions and live backups.
 
-SQLite deliberately stores the normalized application state as one transactional document inside an `app_state` table. This preserves the existing domain/store API while replacing unsafe whole-file JSON writes with database transactions, WAL recovery, integrity checks, schema migrations, and consistent live backups. It remains a one-process design.
+SQLite now stores Flowerpress as relational domain rows rather than one serialized application-state document. Canonical resources, typed relationships, ordered memberships, Photographs, Collections, users, and review access are columnar tables with foreign-key/index support. Projects, Exhibitions, and MediaAssets have independently keyed/queryable rows while their wide nested presentation payloads remain per-row JSON during the staged migration. Historical snapshots and presentation-heavy settings also remain JSON inside dedicated rows where relational decomposition would not improve current queries.
+
+Canonical v7 databases do not contain or read `app_state`. Historical JSON, serialized SQLite, and older relational schemas are understood only by the explicit `neworigami migrate` command. Normal Store startup requires storage marker `canonical-v7` and schema version 7. SQLite remains WAL-backed and uses full synchronous writes, integrity checks, transactionally consistent live backups, and a one-process application design.
+
+Publication/access state is relational and orthogonal to content type. `resource_publication` records lifecycle, visibility, availability, publish/unpublish scheduling, and publication/archive timestamps by canonical resource ID. Public route policy distinguishes viewability from discoverability, while owner/review capability access is evaluated separately. There is no legacy Project/Exhibition status authority or runtime projection in v7.
 
 ## Frontend
 
@@ -31,3 +35,9 @@ Originals are random-named and content-validated. SHA-256 detects duplicate byte
 ## Trust boundary
 
 Caddy is the only service with published host ports. The application remains on the private Caddy-to-app network and also joins an outbound-only bridge for Last.fm API access; joining that bridge does not publish the application port. Unsafe same-origin requests require a signed session where applicable and a matching CSRF cookie/header pair. Public password/review access is narrowly scoped to the requested project.
+
+## Incremental relational writes (`new-internal.6.1`)
+
+SQLite is the durable canonical store while the Go `Store` remains the in-memory read/domain model. Runtime mutations commit through domain-specific transactions and update only the affected rows or small relational subgraph. Complete relational reconstruction is reserved for explicit migration and archive restore/recovery boundaries.
+
+This means a Media metadata edit updates its `media_assets` row; a Project save updates its Project/resource/publication/revision rows plus affected graph state; Collection and composition reordering updates membership state; House and listening systems persist only their own tables. Runtime persistence errors restore the in-memory Store from the last committed SQLite state before returning.

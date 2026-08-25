@@ -1,7 +1,9 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -10,11 +12,13 @@ import (
 
 // ProjectRevision stores a complete project snapshot before a saved change.
 type ProjectRevision struct {
-	ID        int64     `json:"id"`
-	ProjectID int64     `json:"project_id"`
-	Label     string    `json:"label"`
-	Snapshot  Project   `json:"snapshot"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                 int64                `json:"id"`
+	ProjectID          int64                `json:"project_id"`
+	Label              string               `json:"label"`
+	Snapshot           Project              `json:"snapshot"`
+	ContentsCaptured   bool                 `json:"contents_captured,omitempty"`
+	ContentMemberships []ResourceMembership `json:"content_memberships,omitempty"`
+	CreatedAt          time.Time            `json:"created_at"`
 }
 
 type AboutRevision struct {
@@ -46,38 +50,46 @@ type MediaAsset struct {
 }
 
 type PublicMediaAsset struct {
-	ID               int64             `json:"id"`
-	Path             string            `json:"path"`
-	URL              string            `json:"url"`
-	OriginalName     string            `json:"original_name,omitempty"`
-	Title            string            `json:"title,omitempty"`
-	AltText          string            `json:"alt_text,omitempty"`
-	Width            int               `json:"width,omitempty"`
-	Height           int               `json:"height,omitempty"`
-	SizeBytes        int64             `json:"size_bytes,omitempty"`
-	ProcessingStatus string            `json:"processing_status"`
-	SHA256           string            `json:"sha256,omitempty"`
-	ColorProfile     string            `json:"color_profile,omitempty"`
-	Sources          []ImageDerivative `json:"sources,omitempty"`
-	SrcSet           string            `json:"srcset,omitempty"`
-	UsageCount       int               `json:"usage_count"`
-	ProjectIDs       []int64           `json:"project_ids,omitempty"`
-	Animated         bool              `json:"animated,omitempty"`
-	FrameCount       int               `json:"frame_count,omitempty"`
-	DurationMS       int               `json:"duration_ms,omitempty"`
-	PosterURL        string            `json:"poster_url,omitempty"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	ID                   int64             `json:"id"`
+	Path                 string            `json:"path"`
+	URL                  string            `json:"url"`
+	OriginalName         string            `json:"original_name,omitempty"`
+	Title                string            `json:"title,omitempty"`
+	AltText              string            `json:"alt_text,omitempty"`
+	Width                int               `json:"width,omitempty"`
+	Height               int               `json:"height,omitempty"`
+	SizeBytes            int64             `json:"size_bytes,omitempty"`
+	ProcessingStatus     string            `json:"processing_status"`
+	SHA256               string            `json:"sha256,omitempty"`
+	ColorProfile         string            `json:"color_profile,omitempty"`
+	Sources              []ImageDerivative `json:"sources,omitempty"`
+	SrcSet               string            `json:"srcset,omitempty"`
+	UsageCount           int               `json:"usage_count"`
+	ProjectIDs           []int64           `json:"project_ids,omitempty"`
+	PhotographID         int64             `json:"photograph_id,omitempty"`
+	PhotographResourceID string            `json:"photograph_resource_id,omitempty"`
+	Animated             bool              `json:"animated,omitempty"`
+	FrameCount           int               `json:"frame_count,omitempty"`
+	DurationMS           int               `json:"duration_ms,omitempty"`
+	PosterURL            string            `json:"poster_url,omitempty"`
+	CreatedAt            time.Time         `json:"created_at"`
+	UpdatedAt            time.Time         `json:"updated_at"`
 }
 
 type ContentExport struct {
 	Version               int                      `json:"version"`
 	OwnerAvatarPath       string                   `json:"owner_avatar_path,omitempty"`
 	ExportedAt            time.Time                `json:"exported_at"`
+	Integrity             ArchiveIntegrity         `json:"integrity,omitempty"`
 	Projects              []Project                `json:"projects"`
 	About                 AboutPage                `json:"about"`
 	MediaAssets           []MediaAsset             `json:"media_assets"`
 	Exhibitions           []Exhibition             `json:"exhibitions,omitempty"`
+	Photographs           []Photograph             `json:"photographs,omitempty"`
+	Collections           []Collection             `json:"collections,omitempty"`
+	Resources             []Resource               `json:"resources,omitempty"`
+	ResourceRelationships []ResourceRelationship   `json:"resource_relationships,omitempty"`
+	ResourceMemberships   []ResourceMembership     `json:"resource_memberships,omitempty"`
 	AuditLog              []AuditEntry             `json:"audit_log,omitempty"`
 	SiteSettings          SiteSettings             `json:"site_settings,omitempty"`
 	HouseNodeSettings     []HouseNodeSetting       `json:"house_node_settings,omitempty"`
@@ -115,28 +127,14 @@ func (p Project) IsListed(now time.Time) bool {
 	if p.WorkingCopy && p.PublishedVersion != nil {
 		return true
 	}
-	switch p.Status {
-	case ProjectStatusPublished:
-		return true
-	case ProjectStatusScheduled:
-		return !p.PublishAt.IsZero() && !p.PublishAt.After(now)
-	default:
-		return false
-	}
+	return CanDiscoverPublication(p.Publication, now, AccessContext{})
 }
 
 func (p Project) IsPubliclyReadable(now time.Time) bool {
 	if p.WorkingCopy && p.PublishedVersion != nil {
 		return true
 	}
-	switch p.Status {
-	case ProjectStatusPublished, ProjectStatusUnlisted, ProjectStatusArchived:
-		return true
-	case ProjectStatusScheduled:
-		return !p.PublishAt.IsZero() && !p.PublishAt.After(now)
-	default:
-		return false
-	}
+	return CanViewPublication(p.Publication, now, AccessContext{})
 }
 
 const maxRevisionsPerResource = 50
@@ -160,7 +158,7 @@ func (s *Store) SaveRevisionRetentionDays(days int) (int, error) {
 	defer s.mu.Unlock()
 	s.database.RevisionRetentionDays = days
 	s.pruneExpiredRevisionsLocked(time.Now().UTC())
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistRevisionStateLocked(); err != nil {
 		return 0, err
 	}
 	return days, nil
@@ -198,7 +196,7 @@ func (s *Store) appendProjectRevisionLocked(project Project, label string) {
 	project.normalize()
 	revision := ProjectRevision{
 		ID: s.database.NextRevisionID, ProjectID: project.ID, Label: strings.TrimSpace(label),
-		Snapshot: project, CreatedAt: time.Now().UTC(),
+		Snapshot: project, ContentsCaptured: true, ContentMemberships: s.projectContentMembershipsLocked(project.ResourceID), CreatedAt: time.Now().UTC(),
 	}
 	if revision.Label == "" {
 		revision.Label = "saved"
@@ -257,10 +255,16 @@ func (s *Store) RestoreProjectRevision(projectID, revisionID int64) (Project, er
 		return Project{}, ErrNotFound
 	}
 	var snapshot Project
+	var contentMemberships []ResourceMembership
+	contentsCaptured := false
 	found := false
 	for _, revision := range s.database.ProjectRevisions {
 		if revision.ID == revisionID && revision.ProjectID == projectID {
 			snapshot = revision.Snapshot
+			contentsCaptured = revision.ContentsCaptured
+			for _, item := range revision.ContentMemberships {
+				contentMemberships = append(contentMemberships, cloneMembership(item))
+			}
 			found = true
 			break
 		}
@@ -271,11 +275,32 @@ func (s *Store) RestoreProjectRevision(projectID, revisionID int64) (Project, er
 	current := s.database.Projects[projectIndex]
 	s.appendProjectRevisionLocked(current, "before restore")
 	snapshot.ID = current.ID
+	snapshot.ResourceID = current.ResourceID
 	snapshot.CreatedAt = current.CreatedAt
 	snapshot.UpdatedAt = time.Now().UTC()
 	snapshot.normalize()
 	s.database.Projects[projectIndex] = snapshot
-	if err := s.saveLocked(); err != nil {
+	s.ensureProjectResourceLocked(&s.database.Projects[projectIndex])
+	s.syncProjectRelationshipsLocked(s.database.Projects[projectIndex])
+	if contentsCaptured {
+		prepared := make([]ResourceMembership, 0, len(contentMemberships))
+		for index, item := range contentMemberships {
+			item.ContainerResourceID = snapshot.ResourceID
+			item.MemberResourceID = strings.TrimSpace(item.MemberResourceID)
+			item.Role = MembershipProjectContent
+			item.Position = index + 1
+			item.ManagedBy = ManagedByProjectContents
+			if item.MemberResourceID != "" && item.MemberResourceID != snapshot.ResourceID && s.resourceExistsLocked(item.MemberResourceID) {
+				prepared = append(prepared, item)
+			}
+		}
+		s.syncManagedMembershipsLocked(ManagedByProjectContents, snapshot.ResourceID, prepared)
+		if snapshot.Publication.Lifecycle == LifecyclePublished && !snapshot.WorkingCopy && snapshot.PublishedVersion != nil {
+			snapshot.PublishedVersion.ContentMemberships = s.projectContentMembershipsLocked(snapshot.ResourceID)
+			s.database.Projects[projectIndex] = snapshot
+		}
+	}
+	if err := s.persistProjectLocked(projectID, true); err != nil {
 		return Project{}, err
 	}
 	return snapshot, nil
@@ -323,7 +348,7 @@ func (s *Store) RestoreAboutRevision(revisionID int64) (AboutPage, error) {
 	s.appendAboutRevisionLocked(s.database.About, "before restore")
 	snapshot.UpdatedAt = time.Now().UTC()
 	s.database.About = snapshot
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistAboutLocked(); err != nil {
 		return AboutPage{}, err
 	}
 	return snapshot, nil
@@ -350,6 +375,20 @@ func (s *Store) mediaUsageLocked(path string) (int, []int64) {
 	}
 	if s.database.About.ImagePath == path || s.database.About.DraftImagePath == path {
 		count++
+	}
+	mediaID := int64(0)
+	for _, asset := range s.database.MediaAssets {
+		if asset.Path == path {
+			mediaID = asset.ID
+			break
+		}
+	}
+	if mediaID > 0 {
+		for _, photograph := range s.database.Photographs {
+			if photograph.MediaID == mediaID {
+				count++
+			}
+		}
 	}
 	return count, projects
 }
@@ -427,7 +466,7 @@ func (s *Store) UpsertMediaAsset(asset MediaAsset) (MediaAsset, error) {
 				asset.ProcessingStatus = "ready"
 			}
 			s.database.MediaAssets[index] = asset
-			if err := s.saveLocked(); err != nil {
+			if err := s.persistMediaAssetLocked(asset.ID); err != nil {
 				return MediaAsset{}, err
 			}
 			return asset, nil
@@ -441,7 +480,7 @@ func (s *Store) UpsertMediaAsset(asset MediaAsset) (MediaAsset, error) {
 		asset.ProcessingStatus = "ready"
 	}
 	s.database.MediaAssets = append(s.database.MediaAssets, asset)
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistMediaAssetLocked(asset.ID); err != nil {
 		return MediaAsset{}, err
 	}
 	return asset, nil
@@ -466,7 +505,7 @@ func (s *Store) MediaAssets() []PublicMediaAsset {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ensureMediaAssetsLocked() {
-		_ = s.saveLocked()
+		_ = s.persistAllMediaAssetsLocked()
 	}
 	out := make([]PublicMediaAsset, 0, len(s.database.MediaAssets))
 	for _, asset := range s.database.MediaAssets {
@@ -474,6 +513,13 @@ func (s *Store) MediaAssets() []PublicMediaAsset {
 		public := asset.Public()
 		public.UsageCount = usage
 		public.ProjectIDs = projects
+		for _, photograph := range s.database.Photographs {
+			if photograph.MediaID == asset.ID {
+				public.PhotographID = photograph.ID
+				public.PhotographResourceID = photograph.ResourceID
+				break
+			}
+		}
 		out = append(out, public)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
@@ -488,32 +534,78 @@ func (s *Store) IsMediaPathUsed(path string) bool {
 }
 
 func (s *Store) DeleteMediaAsset(path string) (MediaAsset, error) {
+	path = strings.TrimPrefix(strings.TrimSpace(path), "/")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	path = strings.TrimPrefix(strings.TrimSpace(path), "/")
-	usage, _ := s.mediaUsageLocked(path)
-	if usage > 0 {
-		return MediaAsset{}, errors.New("media asset is still in use")
-	}
-	for index, asset := range s.database.MediaAssets {
-		if asset.Path == path {
-			s.database.MediaAssets = append(s.database.MediaAssets[:index], s.database.MediaAssets[index+1:]...)
-			if err := s.saveLocked(); err != nil {
-				return MediaAsset{}, err
-			}
-			return asset, nil
+	for _, asset := range s.database.MediaAssets {
+		if asset.Path != path {
+			continue
 		}
+		deleted, err := s.deleteMediaAssetsLocked([]int64{asset.ID})
+		if err != nil {
+			return MediaAsset{}, err
+		}
+		if len(deleted) == 1 {
+			return deleted[0], nil
+		}
+		break
 	}
 	return MediaAsset{}, ErrNotFound
+}
+
+// DeleteMediaAssets removes a set of unused MediaAssets in one SQLite
+// transaction. Callers that also remove physical files can quarantine those
+// files first, invoke this method, and restore the quarantine on failure.
+func (s *Store) DeleteMediaAssets(ids []int64) ([]MediaAsset, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deleteMediaAssetsLocked(ids)
+}
+
+func (s *Store) deleteMediaAssetsLocked(ids []int64) ([]MediaAsset, error) {
+	ids = uniquePositiveIDs(ids)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	wanted := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	deleted := make([]MediaAsset, 0, len(ids))
+	for _, asset := range s.database.MediaAssets {
+		if _, ok := wanted[asset.ID]; !ok {
+			continue
+		}
+		usage, _ := s.mediaUsageLocked(asset.Path)
+		if usage > 0 {
+			return nil, fmt.Errorf("media asset %d is still in use", asset.ID)
+		}
+		deleted = append(deleted, asset)
+	}
+	if len(deleted) != len(ids) {
+		return nil, ErrNotFound
+	}
+	kept := s.database.MediaAssets[:0]
+	for _, asset := range s.database.MediaAssets {
+		if _, ok := wanted[asset.ID]; ok {
+			continue
+		}
+		kept = append(kept, asset)
+	}
+	s.database.MediaAssets = kept
+	if err := s.persistMediaAssetsLocked(ids); err != nil {
+		return nil, err
+	}
+	return deleted, nil
 }
 
 func (s *Store) ContentExport() ContentExport {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	export := ContentExport{
-		Version: 7, ExportedAt: time.Now().UTC(), Projects: append([]Project(nil), s.database.Projects...),
+		Version: ContentExportVersion, ExportedAt: time.Now().UTC(), Projects: append([]Project(nil), s.database.Projects...),
 		About: s.database.About, MediaAssets: append([]MediaAsset(nil), s.database.MediaAssets...),
-		Exhibitions: append([]Exhibition(nil), s.database.Exhibitions...), AuditLog: append([]AuditEntry(nil), s.database.AuditLog...),
+		Exhibitions: append([]Exhibition(nil), s.database.Exhibitions...), Photographs: append([]Photograph(nil), s.database.Photographs...), Collections: append([]Collection(nil), s.database.Collections...), Resources: append([]Resource(nil), s.database.Resources...), ResourceRelationships: append([]ResourceRelationship(nil), s.database.ResourceRelationships...), ResourceMemberships: append([]ResourceMembership(nil), s.database.ResourceMemberships...), AuditLog: append([]AuditEntry(nil), s.database.AuditLog...),
 		SiteSettings:       s.database.SiteSettings,
 		HouseNodeSettings:  append([]HouseNodeSetting(nil), s.database.HouseNodeSettings...),
 		HouseEdgeSettings:  append([]HouseEdgeSetting(nil), s.database.HouseEdgeSettings...),
@@ -533,81 +625,110 @@ func (s *Store) ContentExport() ContentExport {
 	if len(s.database.Users) > 0 {
 		export.OwnerAvatarPath = s.database.Users[0].AvatarPath
 	}
+	if integrity, err := archiveIntegrity(exportOntologySnapshot(export)); err == nil {
+		export.Integrity = integrity
+	}
 	return export
 }
 
 func (s *Store) RestoreContent(content ContentExport) error {
+	if err := ValidateContentExport(content); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if content.Version < 1 {
-		return errors.New("unsupported export version")
+	previous, err := json.Marshal(s.database)
+	if err != nil {
+		return errors.New("could not snapshot current database before restore")
 	}
+	rollbackMemory := func() {
+		var restored database
+		if json.Unmarshal(previous, &restored) == nil {
+			s.database = restored
+		}
+	}
+
 	s.database.Projects = append([]Project(nil), content.Projects...)
 	s.database.About = content.About
 	s.database.MediaAssets = append([]MediaAsset(nil), content.MediaAssets...)
 	s.database.Exhibitions = append([]Exhibition(nil), content.Exhibitions...)
+	s.database.Photographs = append([]Photograph(nil), content.Photographs...)
+	s.database.Collections = append([]Collection(nil), content.Collections...)
+	s.database.Resources = append([]Resource(nil), content.Resources...)
+	s.database.ResourceRelationships = append([]ResourceRelationship(nil), content.ResourceRelationships...)
+	s.database.ResourceMemberships = append([]ResourceMembership(nil), content.ResourceMemberships...)
 	s.database.AuditLog = append([]AuditEntry(nil), content.AuditLog...)
-	if content.Version >= 4 {
-		s.database.SiteSettings = content.SiteSettings
-		s.database.LastFMSettings = content.LastFMSettings
-		s.database.ListeningVisible = content.ListeningVisible
-		s.database.ListeningHistory = append([]ListeningPublication(nil), content.ListeningHistory...)
-		if content.ListeningPublished != nil {
-			published := *content.ListeningPublished
-			s.database.ListeningPublished = &published
-		} else {
-			s.database.ListeningPublished = nil
-		}
+	s.database.SiteSettings = content.SiteSettings
+	s.database.LastFMSettings = content.LastFMSettings
+	s.database.ListeningVisible = content.ListeningVisible
+	s.database.ListeningHistory = append([]ListeningPublication(nil), content.ListeningHistory...)
+	if content.ListeningPublished != nil {
+		published := *content.ListeningPublished
+		s.database.ListeningPublished = &published
+	} else {
+		s.database.ListeningPublished = nil
 	}
-	if content.Version >= 5 {
-		s.database.TransmissionMode = content.TransmissionMode
-		s.database.WeeklyShowcase = append([]ListeningTrack(nil), content.WeeklyShowcase...)
-		s.database.WeeklyShowcaseFrom = content.WeeklyShowcaseFrom
-		s.database.WeeklyShowcaseTo = content.WeeklyShowcaseTo
-		s.database.WeeklyShowcaseSavedAt = content.WeeklyShowcaseSavedAt
-		s.database.TransmissionMOTDs = append([]TransmissionMOTD(nil), content.TransmissionMOTDs...)
-		s.database.ScrollLaboratory = content.ScrollLaboratory
-	}
-	if content.Version >= 6 {
-		s.database.HouseNodeSettings = append([]HouseNodeSetting(nil), content.HouseNodeSettings...)
-		s.database.HouseEdgeSettings = append([]HouseEdgeSetting(nil), content.HouseEdgeSettings...)
-		s.database.HouseOrbitGlobals = normalizeHouseOrbitGlobals(content.HouseOrbitGlobals)
-		s.database.HouseOrbitSettings = append([]HouseOrbitSetting(nil), content.HouseOrbitSettings...)
-	}
-	if content.Version >= 6 {
-		s.database.RevisionRetentionDays = content.RevisionRetentionDays
-		s.database.ContactSheetPresets = append([]ContactSheetPreset(nil), content.ContactSheetPresets...)
-	}
-	if content.Version >= 7 {
-		s.database.SiteSettings.ProjectIndexLayout = normalizeProjectIndexLayout(content.ProjectIndexLayout)
-	} else if content.Version >= 4 {
-		s.database.SiteSettings.ProjectIndexLayout = normalizeProjectIndexLayout(s.database.SiteSettings.ProjectIndexLayout)
-	}
-	if len(s.database.Users) > 0 && strings.TrimSpace(content.OwnerAvatarPath) != "" {
+	s.database.TransmissionMode = content.TransmissionMode
+	s.database.WeeklyShowcase = append([]ListeningTrack(nil), content.WeeklyShowcase...)
+	s.database.WeeklyShowcaseFrom = content.WeeklyShowcaseFrom
+	s.database.WeeklyShowcaseTo = content.WeeklyShowcaseTo
+	s.database.WeeklyShowcaseSavedAt = content.WeeklyShowcaseSavedAt
+	s.database.TransmissionMOTDs = append([]TransmissionMOTD(nil), content.TransmissionMOTDs...)
+	s.database.ScrollLaboratory = content.ScrollLaboratory
+	s.database.HouseNodeSettings = append([]HouseNodeSetting(nil), content.HouseNodeSettings...)
+	s.database.HouseEdgeSettings = append([]HouseEdgeSetting(nil), content.HouseEdgeSettings...)
+	s.database.HouseOrbitGlobals = content.HouseOrbitGlobals
+	s.database.HouseOrbitSettings = append([]HouseOrbitSetting(nil), content.HouseOrbitSettings...)
+	s.database.RevisionRetentionDays = content.RevisionRetentionDays
+	s.database.ContactSheetPresets = append([]ContactSheetPreset(nil), content.ContactSheetPresets...)
+	s.database.SiteSettings.ProjectIndexLayout = content.ProjectIndexLayout
+	if len(s.database.Users) > 0 {
+		// Content archives replace public owner presentation state. An empty
+		// avatar path is meaningful: without this assignment a restore onto a
+		// site that previously had an avatar could retain a database reference
+		// to a file that the exact upload-tree restore intentionally removed.
 		s.database.Users[0].AvatarPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(content.OwnerAvatarPath), "/"))
 	}
+
+	// Security capabilities and local edit history are deliberately not restored
+	// from a content archive.
 	s.database.ReviewLinks = nil
+	s.database.ExhibitionReviewLinks = nil
 	s.database.ProjectRevisions = nil
 	s.database.AboutRevisions = nil
-	s.database.NextProjectID = 1
-	s.database.NextRevisionID = 1
-	s.database.NextAboutRevisionID = 1
-	s.database.NextMediaID = 1
-	s.database.NextExhibitionID = 1
-	s.database.NextReviewLinkID = 1
-	s.database.NextAuditID = 1
-	s.database.NextListeningPublicationID = 1
-	s.repairAndNormalize()
-	return s.saveLocked()
+	resetDatabaseCounters(&s.database)
+	if err := validateCanonicalDatabase(s.database); err != nil {
+		rollbackMemory()
+		return errors.New("restored content failed canonical validation: " + err.Error())
+	}
+	if err := s.rebuildDatabaseLocked(); err != nil {
+		rollbackMemory()
+		return err
+	}
+	if err := s.sqlite.quickCheck(); err != nil {
+		rollbackMemory()
+		_ = s.rebuildDatabaseLocked()
+		return errors.New("restored content failed sqlite verification: " + err.Error())
+	}
+	if violations, err := s.sqlite.foreignKeyViolations(); err != nil || len(violations) > 0 {
+		rollbackMemory()
+		_ = s.rebuildDatabaseLocked()
+		if err != nil {
+			return errors.New("restored content failed foreign-key verification: " + err.Error())
+		}
+		return errors.New("restored content failed foreign-key verification")
+	}
+	return nil
 }
 
 func (s *Store) Diagnostics() Diagnostics {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ensureMediaAssetsLocked() {
-		_ = s.saveLocked()
+		_ = s.persistAllMediaAssetsLocked()
 	}
 	var result Diagnostics
+	now := time.Now().UTC()
 	routes := map[string]int64{}
 	for _, project := range s.database.Projects {
 		project.normalize()
@@ -619,12 +740,12 @@ func (s *Store) Diagnostics() Diagnostics {
 				result.MissingAltText++
 			}
 		}
-		switch project.Status {
-		case ProjectStatusScheduled:
+		switch PublicationBucket(project.Publication, now) {
+		case "scheduled":
 			result.ScheduledProjects++
-		case ProjectStatusUnlisted:
+		case "unlisted":
 			result.UnlistedProjects++
-		case ProjectStatusArchived:
+		case "archived":
 			result.ArchivedProjects++
 		}
 		for _, route := range []string{project.ResourceName, project.Slug} {
@@ -653,8 +774,16 @@ func (s *Store) MediaAssetByPath(path string) (MediaAsset, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	path = strings.TrimPrefix(strings.TrimSpace(path), "/")
+	rows, err := s.sqlite.queryTextRows(`SELECT id FROM media_assets WHERE path = ? LIMIT 1`, path)
+	if err != nil {
+		return MediaAsset{}, err
+	}
+	if len(rows) != 1 || len(rows[0]) == 0 {
+		return MediaAsset{}, ErrNotFound
+	}
+	id := sqliteInt64(rows[0][0])
 	for _, asset := range s.database.MediaAssets {
-		if asset.Path == path {
+		if asset.ID == id {
 			return asset, nil
 		}
 	}
@@ -716,7 +845,7 @@ func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, heig
 				image.PosterPath = asset.PosterPath
 			}
 		}
-		if err := s.saveLocked(); err != nil {
+		if err := s.persistMediaAssetLocked(asset.ID, projectIDsUsingMediaPath(s.database, asset.Path)...); err != nil {
 			return MediaAsset{}, err
 		}
 		return *asset, nil
@@ -734,7 +863,7 @@ func (s *Store) UpdateMediaAsset(id int64, title, altText string) (MediaAsset, e
 		s.database.MediaAssets[index].Title = strings.TrimSpace(title)
 		s.database.MediaAssets[index].AltText = strings.TrimSpace(altText)
 		s.database.MediaAssets[index].UpdatedAt = time.Now().UTC()
-		if err := s.saveLocked(); err != nil {
+		if err := s.persistMediaAssetLocked(id); err != nil {
 			return MediaAsset{}, err
 		}
 		return s.database.MediaAssets[index], nil

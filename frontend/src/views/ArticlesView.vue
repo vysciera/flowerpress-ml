@@ -13,15 +13,22 @@ const error = ref('')
 const page = computed(() => Number(query('page', '1')) || 1)
 const pages = ref(1)
 const total = ref(0)
+const featured = ref([])
+const featuredIntro = ref('')
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const data = await api(`/api/articles?page=${page.value}&limit=10`)
+    const [data, settingsData] = await Promise.all([
+      api(`/api/articles?page=${page.value}&limit=10`),
+      api('/api/settings'),
+    ])
     articles.value = data.projects || []
     pages.value = data.pages || 1
     total.value = Number(data.total) || articles.value.length
+    featured.value = (settingsData.featured_articles || []).filter((article) => article.type === 'Article')
+    featuredIntro.value = settingsData.settings?.article_intro || ''
   } catch (caught) {
     error.value = caught.message
   } finally {
@@ -55,6 +62,15 @@ function openArticleThumbnail(article) {
         <span>{{ total }} {{ total === 1 ? 'article' : 'articles' }}</span>
       </div>
     </header>
+    <section v-if="featuredIntro || featured.length" class="featured-archive article-showcase">
+      <p v-if="featuredIntro" class="featured-intro">{{ featuredIntro }}</p>
+      <div v-if="featured.length" class="featured-project-grid article-showcase-grid">
+        <article v-for="article in featured" :key="`featured-article-${article.id}`">
+          <button type="button" class="thumbnail-button" @click="openArticleThumbnail(article)"><img :src="thumbnailURL(article)" :alt="article.thumbnail_image?.alt_text || article.title"></button>
+          <div><a :href="article.link_url" @click="routeClick($event, article.link_url)">{{ article.title }}</a><div v-if="article.description" class="project-description markdown-body" v-html="summaryHTML(article)"></div></div>
+        </article>
+      </div>
+    </section>
     <template v-if="!loading">
       <FlashMessage :message="error" kind="error" />
       <section v-if="!error && articles.length" class="article-list" aria-label="Articles">

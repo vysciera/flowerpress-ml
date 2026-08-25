@@ -28,7 +28,7 @@ type multipartTestFile struct {
 	Contents        []byte
 }
 
-func newTestServer(t *testing.T) (*httptest.Server, *http.Client, string) {
+func newTestServerMode(t *testing.T, authenticated bool) (*httptest.Server, *http.Client, string) {
 	t.Helper()
 	dataDir := t.TempDir()
 	st, err := store.Open(filepath.Join(dataDir, "database.sqlite"))
@@ -39,14 +39,40 @@ func newTestServer(t *testing.T) (*httptest.Server, *http.Client, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var owner store.User
+	if authenticated {
+		owner, err = st.CreateInitialUser("archive", "test-only-password-hash", "test-only-recovery-hash")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	server := httptest.NewServer(New(Config{SetupToken: "invite", DataDir: dataDir, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))}, st, sessions).Handler())
 	jar, _ := cookiejar.New(nil)
 	client := server.Client()
 	client.Jar = jar
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authenticated {
+		recorder := httptest.NewRecorder()
+		if err := sessions.SetVersionedSession(recorder, owner.ID, owner.SessionVersion); err != nil {
+			t.Fatal(err)
+		}
+		jar.SetCookies(serverURL, recorder.Result().Cookies())
+	}
 	if _, err := client.Get(server.URL + "/api/session"); err != nil {
 		t.Fatal(err)
 	}
 	return server, client, csrfCookie(t, jar, server.URL)
+}
+
+func newTestServer(t *testing.T) (*httptest.Server, *http.Client, string) {
+	return newTestServerMode(t, false)
+}
+
+func newAuthenticatedTestServer(t *testing.T) (*httptest.Server, *http.Client, string) {
+	return newTestServerMode(t, true)
 }
 
 func registerTestUser(t *testing.T, server *httptest.Server, client *http.Client, csrf string) string {
@@ -80,7 +106,7 @@ func TestRegisterProjectsSlugsDraftsAndRecovery(t *testing.T) {
 	defer server.Close()
 	recovery := registerTestUser(t, server, client, csrf)
 	articleBody, articleType := multipartBody(t, map[string][]string{
-		"slug": {"neworigami"}, "title": {"New Origami"}, "date_year": {"jul '26"}, "description": {"Go and Vue recreation"}, "text": {"A full article body.\n\nSecond paragraph."}, "type": {"Article"}, "status": {"Published"},
+		"slug": {"neworigami"}, "title": {"New Origami"}, "date_year": {"jul '26"}, "description": {"Go and Vue recreation"}, "text": {"A full article body.\n\nSecond paragraph."}, "type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"},
 	}, []multipartTestFile{{Field: "images", Filename: "project.png", Contents: tinyPNG()}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", articleBody)
 	req.Header.Set("Content-Type", articleType)
@@ -94,7 +120,7 @@ func TestRegisterProjectsSlugsDraftsAndRecovery(t *testing.T) {
 	}
 	res.Body.Close()
 
-	draftBody, draftType := multipartBody(t, map[string][]string{"slug": {"private-notes"}, "title": {"Private Notes"}, "date_year": {"2026"}, "description": {"Hidden"}, "text": {"Draft text"}, "type": {"Collection"}, "status": {"Draft"}}, []multipartTestFile{{Field: "images", Filename: "one.png", Contents: tinyPNG()}, {Field: "images", Filename: "two.png", Contents: tinyPNG()}})
+	draftBody, draftType := multipartBody(t, map[string][]string{"slug": {"private-notes"}, "title": {"Private Notes"}, "date_year": {"2026"}, "description": {"Hidden"}, "text": {"Draft text"}, "type": {"Photographic"}, "lifecycle": {"draft"}, "visibility": {"private"}}, []multipartTestFile{{Field: "images", Filename: "one.png", Contents: tinyPNG()}, {Field: "images", Filename: "two.png", Contents: tinyPNG()}})
 	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/projects", draftBody)
 	req.Header.Set("Content-Type", draftType)
 	req.Header.Set("X-CSRF-Token", csrf)
@@ -140,12 +166,21 @@ func TestRegisterProjectsSlugsDraftsAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("legacy status filter = %d; want %d", res.StatusCode, http.StatusBadRequest)
+	}
+
+	res, err = client.Get(server.URL + "/api/projects?admin=1&lifecycle=draft&scheduled=false&limit=100")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := json.NewDecoder(res.Body).Decode(&list); err != nil {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if list.Total != 1 || list.Projects[0].Status != store.ProjectStatusDraft {
-		t.Fatalf("draft list = %#v", list)
+	if list.Total != 1 || list.Projects[0].Publication.Lifecycle != store.LifecycleDraft {
+		t.Fatalf("canonical draft list = %#v", list)
 	}
 
 	verifyBody, _ := json.Marshal(map[string]string{"username": "archive", "recovery_key": recovery})
@@ -184,9 +219,8 @@ func TestRegisterProjectsSlugsDraftsAndRecovery(t *testing.T) {
 }
 
 func TestProjectImageMetadataThumbnailAndGeneratedResource(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	metadata, _ := json.Marshal([]map[string]string{
 		{"title": "first title", "description": "first frame", "date": "aug 1"},
@@ -195,7 +229,7 @@ func TestProjectImageMetadataThumbnailAndGeneratedResource(t *testing.T) {
 	body, kind := multipartBody(t, map[string][]string{
 		"slug": {""}, "title": {"Untitled Collection"}, "date_year": {"2026"},
 		"description": {"A collection."}, "text": {"Collection text."},
-		"type": {"Collection"}, "status": {"Published"},
+		"type": {"Photographic"}, "lifecycle": {"published"}, "visibility": {"public"},
 		"new_image_metadata": {string(metadata)}, "thumbnail_new_index": {"1"},
 	}, []multipartTestFile{
 		{Field: "images", Filename: "one.png", Contents: tinyPNG()},
@@ -232,13 +266,13 @@ func TestProjectImageMetadataThumbnailAndGeneratedResource(t *testing.T) {
 	}
 
 	existing, _ := json.Marshal([]map[string]string{
-		{"url": created.Project.Images[1].URL, "title": "revised title", "description": "revised second", "date": "aug 3"},
-		{"url": created.Project.Images[0].URL, "title": "first title", "description": "first frame", "date": "aug 1"},
+		{"id": created.Project.Images[1].ID, "title": "revised title", "description": "revised second", "date": "aug 3"},
+		{"id": created.Project.Images[0].ID, "title": "first title", "description": "first frame", "date": "aug 1"},
 	})
 	updateBody, updateKind := multipartBody(t, map[string][]string{
 		"slug": {"field-study"}, "title": {"Untitled Collection"}, "date_year": {"2026"},
 		"description": {"A collection."}, "text": {"Collection text."},
-		"type": {"Collection"}, "status": {"Published"},
+		"type": {"Photographic"}, "lifecycle": {"published"}, "visibility": {"public"},
 		"existing_images": {string(existing)}, "new_image_metadata": {"[]"},
 		"thumbnail_existing_url": {created.Project.Images[0].URL},
 	}, nil)
@@ -268,13 +302,12 @@ func TestProjectImageMetadataThumbnailAndGeneratedResource(t *testing.T) {
 }
 
 func TestMediaLibraryUsageAndStableReplacement(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	body, kind := multipartBody(t, map[string][]string{
 		"title": {"Media project"}, "description": {"Uses library media."}, "text": {"Body."},
-		"type": {"Article"}, "status": {"Published"},
+		"type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"},
 	}, []multipartTestFile{{Field: "images", Filename: "source.png", Contents: tinyPNG()}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", kind)
@@ -333,10 +366,341 @@ func TestMediaLibraryUsageAndStableReplacement(t *testing.T) {
 	}
 }
 
-func TestMediaLibraryAssetCanBeSelectedAsDedicatedThumbnail(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+func TestMediaCanBePromotedToPhotographResource(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
+
+	mediaBody, mediaType := multipartBody(t, nil, []multipartTestFile{{Field: "images", Filename: "study.png", Contents: tinyPNG()}})
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/media", mediaBody)
+	req.Header.Set("Content-Type", mediaType)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("upload media = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	res, err = client.Get(server.URL + "/api/media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listing struct {
+		Media []store.PublicMediaAsset `json:"media"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&listing); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(listing.Media) != 1 {
+		t.Fatalf("media listing = %#v", listing.Media)
+	}
+	mediaID := listing.Media[0].ID
+
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/media/"+strconv.FormatInt(mediaID, 10)+"/photograph", nil)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create photograph = %d", res.StatusCode)
+	}
+	var created struct {
+		Photograph store.Photograph `json:"photograph"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if created.Photograph.MediaID != mediaID || created.Photograph.ResourceID == "" {
+		t.Fatalf("photograph = %#v", created.Photograph)
+	}
+
+	res, err = client.Get(server.URL + "/api/account/resources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ontology struct {
+		Resources []store.Resource `json:"resources"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&ontology); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	found := false
+	for _, resource := range ontology.Resources {
+		if resource.ID == created.Photograph.ResourceID && resource.Kind == store.ResourceKindPhotograph {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("ontology resources = %#v", ontology.Resources)
+	}
+
+	res, err = client.Get(server.URL + "/api/media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(res.Body).Decode(&listing); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if listing.Media[0].PhotographID != created.Photograph.ID || listing.Media[0].UsageCount != 1 {
+		t.Fatalf("promoted media = %#v", listing.Media[0])
+	}
+
+	req, _ = http.NewRequest(http.MethodDelete, server.URL+"/api/photographs/"+strconv.FormatInt(created.Photograph.ID, 10), nil)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("delete photograph = %d", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
+func TestPublishedPhotographicProjectCanUsePhotographContentsWithoutLegacyImages(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	mediaBody, mediaType := multipartBody(t, nil, []multipartTestFile{{Field: "images", Filename: "study.png", Contents: tinyPNG()}})
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/media", mediaBody)
+	req.Header.Set("Content-Type", mediaType)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("upload media = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	res, err = client.Get(server.URL + "/api/media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mediaListing struct {
+		Media []store.PublicMediaAsset `json:"media"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&mediaListing); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(mediaListing.Media) != 1 {
+		t.Fatalf("media listing = %#v", mediaListing.Media)
+	}
+
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/media/"+strconv.FormatInt(mediaListing.Media[0].ID, 10)+"/photograph", nil)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("promote media = %d", res.StatusCode)
+	}
+	var promoted struct {
+		Photograph store.Photograph `json:"photograph"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&promoted); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	contentsJSON, _ := json.Marshal([]map[string]any{{
+		"member_resource_id": promoted.Photograph.ResourceID,
+		"position":           1,
+	}})
+	projectBody, projectType := multipartBody(t, map[string][]string{
+		"slug":        {"photo-study"},
+		"title":       {"Photo Study"},
+		"date_year":   {"2026"},
+		"description": {"An authored photograph study."},
+		"text":        {""},
+		"type":        {"Photographic"},
+		"lifecycle":   {"published"}, "visibility": {"public"},
+		"presentation_profile": {"contact_sheet"},
+		"resource_contents":    {string(contentsJSON)},
+	}, nil)
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/projects", projectBody)
+	req.Header.Set("Content-Type", projectType)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		var message map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&message)
+		res.Body.Close()
+		t.Fatalf("create photograph project = %d %#v", res.StatusCode, message)
+	}
+	res.Body.Close()
+
+	res, err = client.Get(server.URL + "/api/projects/photo-study")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ownerView struct {
+		Project  store.PublicProject        `json:"project"`
+		Contents []store.ProjectContentItem `json:"contents"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&ownerView); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(ownerView.Project.Images) != 0 || len(ownerView.Contents) != 1 {
+		t.Fatalf("owner photograph project = %#v contents=%#v", ownerView.Project, ownerView.Contents)
+	}
+	if ownerView.Contents[0].Kind != store.ResourceKindPhotograph || ownerView.Contents[0].Media == nil || ownerView.Contents[0].Media.ID != mediaListing.Media[0].ID {
+		t.Fatalf("owner contents = %#v", ownerView.Contents)
+	}
+
+	publicClient := &http.Client{Transport: server.Client().Transport}
+	res, err = publicClient.Get(server.URL + "/api/projects/photo-study")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var publicView struct {
+		Contents []store.ProjectContentItem `json:"contents"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&publicView); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(publicView.Contents) != 1 || publicView.Contents[0].ResourceID != promoted.Photograph.ResourceID {
+		t.Fatalf("public contents = %#v", publicView.Contents)
+	}
+
+	res, err = publicClient.Get(server.URL + "/api/house")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var house topologyResponse
+	if err := json.NewDecoder(res.Body).Decode(&house); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	foundPhotograph := false
+	foundContainment := false
+	for _, node := range house.Nodes {
+		if node.ID == promoted.Photograph.ResourceID && node.Kind == "photograph" {
+			foundPhotograph = true
+		}
+	}
+	for _, edge := range house.Edges {
+		if edge.Source == ownerView.Project.ResourceID && edge.Target == promoted.Photograph.ResourceID && edge.Kind == "contains" {
+			foundContainment = true
+		}
+	}
+	if !foundPhotograph || !foundContainment {
+		t.Fatalf("house photograph projection missing: node=%v containment=%v topology=%#v", foundPhotograph, foundContainment, house)
+	}
+}
+
+func TestPhotographicFieldPresentationAcceptedByProjectForm(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	body, contentType := multipartBody(t, map[string][]string{
+		"slug": {"field-study"}, "title": {"Field Study"}, "type": {"Photographic"},
+		"lifecycle": {"draft"}, "visibility": {"private"}, "presentation_profile": {"field"},
+	}, nil)
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		var payload map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&payload)
+		t.Fatalf("create field photographic project = %d %#v", res.StatusCode, payload)
+	}
+	var payload struct {
+		Project store.PublicProject `json:"project"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Project.PresentationProfile != store.PresentationField {
+		t.Fatalf("presentation = %q, want %q", payload.Project.PresentationProfile, store.PresentationField)
+	}
+}
+
+func TestProjectImageCanBeAuthoredAsPhotographDuringSave(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	metadata, _ := json.Marshal([]map[string]any{{
+		"title": "Grandma's house", "description": "Study frame", "alt_text": "Interior study",
+	}})
+	composition, _ := json.Marshal(map[string]map[string]string{
+		"1": {"spread_id": "spread-greenhouse", "spread_note": "First contextual paragraph.\n\nSecond contextual paragraph.", "display_width": "medium"},
+	})
+	body, contentType := multipartBody(t, map[string][]string{
+		"slug":      {"authored-on-save"},
+		"title":     {"Authored on save"},
+		"type":      {"Photographic"},
+		"lifecycle": {"published"}, "visibility": {"public"},
+		"presentation_profile":   {"slideshow"},
+		"new_image_metadata":     {string(metadata)},
+		"author_image_positions": {"[1]"},
+		"author_image_metadata":  {string(composition)},
+	}, []multipartTestFile{{Field: "images", Filename: "study.png", Contents: tinyPNG()}})
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		var message map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&message)
+		res.Body.Close()
+		t.Fatalf("create photographic project = %d %#v", res.StatusCode, message)
+	}
+	res.Body.Close()
+
+	res, err = client.Get(server.URL + "/api/projects/authored-on-save")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data struct {
+		Project  store.PublicProject        `json:"project"`
+		Contents []store.ProjectContentItem `json:"contents"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&data); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if data.Project.Type != store.ProjectTypePhotographic || data.Project.PresentationProfile != store.PresentationSlideshow {
+		t.Fatalf("photographic project = %#v", data.Project)
+	}
+	if len(data.Project.Images) != 1 || len(data.Contents) != 1 || data.Contents[0].Kind != store.ResourceKindPhotograph || data.Contents[0].Media == nil {
+		t.Fatalf("authored save project = images %#v contents %#v", data.Project.Images, data.Contents)
+	}
+	if data.Contents[0].Title != "Grandma's house" || data.Contents[0].AltText != "Interior study" {
+		t.Fatalf("authored photograph metadata = %#v", data.Contents[0])
+	}
+	if data.Contents[0].Metadata["spread_id"] != "spread-greenhouse" || data.Contents[0].Metadata["display_width"] != "medium" || data.Contents[0].Metadata["spread_note"] != "First contextual paragraph.\n\nSecond contextual paragraph." {
+		t.Fatalf("authored photograph composition metadata = %#v", data.Contents[0].Metadata)
+	}
+}
+
+func TestMediaLibraryAssetCanBeSelectedAsDedicatedThumbnail(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
 
 	mediaBody, mediaType := multipartBody(t, nil, []multipartTestFile{{Field: "image", Filename: "thumbnail.png", Contents: tinyPNG()}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/media", mediaBody)
@@ -361,9 +725,9 @@ func TestMediaLibraryAssetCanBeSelectedAsDedicatedThumbnail(t *testing.T) {
 	}
 
 	projectBody, projectType := multipartBody(t, map[string][]string{
-		"title":              {"Thumbnail only"},
-		"type":               {"Article"},
-		"status":             {"Draft"},
+		"title":     {"Thumbnail only"},
+		"type":      {"Article"},
+		"lifecycle": {"draft"}, "visibility": {"private"},
 		"thumbnail_media_id": {strconv.FormatInt(uploaded.Media[0].ID, 10)},
 	}, nil)
 	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/projects", projectBody)
@@ -409,16 +773,15 @@ func TestMediaLibraryAssetCanBeSelectedAsDedicatedThumbnail(t *testing.T) {
 }
 
 func TestProjectUploadExceedsLegacyTenMegabyteLimit(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	largeImage := make([]byte, (10<<20)+1)
 	copy(largeImage, tinyPNG())
 	body, kind := multipartBody(t, map[string][]string{
 		"title": {"Large photograph"}, "date_year": {"2026"},
 		"description": {"Upload limit regression."}, "text": {"Large image body."},
-		"type": {"Article"}, "status": {"Draft"},
+		"type": {"Article"}, "lifecycle": {"draft"}, "visibility": {"private"},
 	}, []multipartTestFile{{Field: "images", Filename: "large.png", Contents: largeImage}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", kind)
@@ -434,14 +797,14 @@ func TestProjectUploadExceedsLegacyTenMegabyteLimit(t *testing.T) {
 }
 
 func TestProjectFormValidation(t *testing.T) {
-	values := url.Values{"slug": {"field-notes"}, "title": {"Field Notes"}, "date_year": {""}, "description": {"Summary"}, "type": {"Article"}, "status": {"Published"}}
+	values := url.Values{"slug": {"field-notes"}, "title": {"Field Notes"}, "date_year": {""}, "description": {"Summary"}, "type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"}}
 	r := httptest.NewRequest(http.MethodPost, "/api/projects", bytes.NewBufferString(values.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	p, err := projectFromForm(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateProjectContent(p, nil, nil); err == nil || err.Error() != "content is required before publishing" {
+	if err := validateProjectContent(p, nil, nil, 0); err == nil || err.Error() != "content is required before publishing" {
 		t.Fatalf("missing content = %v", err)
 	}
 	values.Set("text", "Full text")
@@ -451,7 +814,7 @@ func TestProjectFormValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Slug != "field-notes" || p.DateYear != "" || p.Status != store.ProjectStatusPublished {
+	if p.Slug != "field-notes" || p.DateYear != "" || p.Publication.Lifecycle != store.LifecyclePublished || p.Publication.Visibility != store.VisibilityPublic {
 		t.Fatalf("project = %#v", p)
 	}
 }
@@ -497,14 +860,13 @@ func tinyPNG() []byte {
 }
 
 func TestAdvancedArchiveStudioFeatures(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	// A protected unlisted project remains addressable but does not expose its body.
 	createBody, createType := multipartBody(t, map[string][]string{
 		"slug": {"first-address"}, "title": {"Protected Study"}, "description": {"A private study."},
-		"text": {"Protected body."}, "type": {"Article"}, "status": {"Unlisted"},
+		"text": {"Protected body."}, "type": {"Article"}, "lifecycle": {"published"}, "visibility": {"unlisted"},
 		"project_password": {"correct-horse"}, "password_hint": {"two words"},
 	}, []multipartTestFile{{Field: "images", Filename: "protected.png", Contents: tinyPNG()}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", createBody)
@@ -569,7 +931,7 @@ func TestAdvancedArchiveStudioFeatures(t *testing.T) {
 	// Changing a slug retains the previous address as canonical URL history.
 	updateBody, updateType := multipartBody(t, map[string][]string{
 		"slug": {"second-address"}, "title": {"Protected Study"}, "description": {"A private study."},
-		"text": {"Protected body."}, "type": {"Article"}, "status": {"Unlisted"},
+		"text": {"Protected body."}, "type": {"Article"}, "lifecycle": {"published"}, "visibility": {"unlisted"},
 		"password_hint": {"two words"}, "new_image_metadata": {"[]"},
 	}, nil)
 	req, _ = http.NewRequest(http.MethodPut, server.URL+"/api/projects/first-address", updateBody)
@@ -668,7 +1030,7 @@ func TestAdvancedArchiveStudioFeatures(t *testing.T) {
 	// remains invalid rather than falling back to the public route.
 	publishBody, publishType := multipartBody(t, map[string][]string{
 		"slug": {"second-address"}, "title": {"Protected Study"}, "description": {"A public study."},
-		"text": {"Public body."}, "type": {"Article"}, "status": {"Published"},
+		"text": {"Public body."}, "type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"},
 		"clear_project_password": {"true"}, "new_image_metadata": {"[]"},
 	}, nil)
 	req, _ = http.NewRequest(http.MethodPut, server.URL+"/api/projects/second-address", publishBody)
@@ -730,7 +1092,7 @@ func TestAdvancedArchiveStudioFeatures(t *testing.T) {
 
 	// Exhibitions can reference the existing project and are publicly readable when published.
 	exhibitionPayload, _ := json.Marshal(map[string]any{
-		"title": "Night Studies", "slug": "night-studies", "text": "A sequence.", "status": "Published",
+		"title": "Night Studies", "slug": "night-studies", "text": "A sequence.", "lifecycle": "published", "visibility": "public",
 		"items": []map[string]any{{"project_id": created.Project.ID, "caption": "opening"}},
 	})
 	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/exhibitions", bytes.NewReader(exhibitionPayload))
@@ -766,9 +1128,8 @@ func TestAdvancedArchiveStudioFeatures(t *testing.T) {
 }
 
 func TestProjectImageMetadataRoundTrip(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	metadata, err := json.Marshal([]map[string]any{{
 		"title": "windowtiles", "date": "03 03", "description": "winter window study",
@@ -779,7 +1140,7 @@ func TestProjectImageMetadataRoundTrip(t *testing.T) {
 	}
 	body, contentType := multipartBody(t, map[string][]string{
 		"title": {"Lightbox Metadata"}, "text": {"Body"}, "description": {"Study"},
-		"type": {"Collection"}, "status": {"Published"}, "new_image_metadata": {string(metadata)},
+		"type": {"Photographic"}, "lifecycle": {"published"}, "visibility": {"public"}, "new_image_metadata": {string(metadata)},
 	}, []multipartTestFile{{Field: "images", Filename: "window.png", Contents: tinyPNG()}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", contentType)
@@ -829,9 +1190,8 @@ func TestProjectImageMetadataRoundTrip(t *testing.T) {
 }
 
 func TestAboutImagePresentationRoundTrip(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	body, contentType := multipartBody(t, map[string][]string{
 		"text": {"About text"}, "action": {"publish"}, "contact_links": {"[]"},
@@ -878,16 +1238,15 @@ func TestAboutImagePresentationRoundTrip(t *testing.T) {
 }
 
 func TestProjectAssetsAndPublishedWorkingCopyIsolation(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	assetMetadata, _ := json.Marshal([]map[string]any{{
 		"title": "published notes", "display_mode": "inline", "download_enabled": true,
 	}})
 	body, kind := multipartBody(t, map[string][]string{
 		"slug": {"asset-work"}, "title": {"Asset Work"}, "description": {"Files."}, "text": {"Files."},
-		"type": {"Article"}, "status": {"Published"}, "new_asset_metadata": {string(assetMetadata)},
+		"type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"}, "new_asset_metadata": {string(assetMetadata)},
 	}, []multipartTestFile{
 		{Field: "images", Filename: "cover.png", Contents: tinyPNG()},
 		{Field: "assets", Filename: "notes.txt", Contents: []byte("published text\n")},
@@ -933,7 +1292,7 @@ func TestProjectAssetsAndPublishedWorkingCopyIsolation(t *testing.T) {
 	}})
 	update, updateKind := multipartBody(t, map[string][]string{
 		"slug": {"asset-work-revised"}, "title": {"Asset Work (working)"}, "description": {"Files."}, "text": {"Working copy."},
-		"type": {"Article"}, "status": {"Draft"}, "working_copy": {"true"},
+		"type": {"Article"}, "lifecycle": {"draft"}, "visibility": {"private"}, "working_copy": {"true"},
 		"existing_images": {string(existingImages)}, "existing_assets": {"[]"}, "new_asset_metadata": {string(workingMetadata)},
 	}, []multipartTestFile{{Field: "assets", Filename: "working.txt", Contents: []byte("working text\n")}})
 	req, _ = http.NewRequest(http.MethodPut, server.URL+"/api/projects/asset-work", update)
@@ -1012,9 +1371,8 @@ func TestProjectAssetsAndPublishedWorkingCopyIsolation(t *testing.T) {
 }
 
 func TestProjectDocumentFormatsAndDownloadOnlyODT(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	var odt bytes.Buffer
 	zw := zip.NewWriter(&odt)
@@ -1027,7 +1385,7 @@ func TestProjectDocumentFormatsAndDownloadOnlyODT(t *testing.T) {
 	})
 	body, kind := multipartBody(t, map[string][]string{
 		"slug": {"documents"}, "title": {"Documents"}, "description": {"Documents."}, "text": {"Documents."},
-		"type": {"Article"}, "status": {"Published"}, "new_asset_metadata": {string(metadata)},
+		"type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"}, "new_asset_metadata": {string(metadata)},
 	}, []multipartTestFile{
 		{Field: "images", Filename: "cover.png", Contents: tinyPNG()},
 		{Field: "assets", Filename: "document.pdf", Contents: []byte("%PDF-1.4\n%%EOF\n")},
@@ -1119,16 +1477,15 @@ func TestMergeProjectAssetReplacementPreservesVersion(t *testing.T) {
 }
 
 func TestStaticExportIncludesPublishedFilesAndScopedManifest(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	metadata, _ := json.Marshal([]map[string]any{{
 		"title": "download notes", "display_mode": "downloads", "download_enabled": true,
 	}})
 	body, kind := multipartBody(t, map[string][]string{
 		"slug": {"static-work"}, "title": {"Static Work"}, "description": {"Exported."}, "text": {"Static body."},
-		"type": {"Article"}, "status": {"Published"}, "new_asset_metadata": {string(metadata)},
+		"type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"}, "new_asset_metadata": {string(metadata)},
 	}, []multipartTestFile{
 		{Field: "images", Filename: "cover.png", Contents: tinyPNG()},
 		{Field: "assets", Filename: "notes.txt", Contents: []byte("static notes\n")},
@@ -1202,14 +1559,13 @@ func TestStaticExportIncludesPublishedFilesAndScopedManifest(t *testing.T) {
 }
 
 func TestBulkProjectDeletion(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	for _, slug := range []string{"bulk-one", "bulk-two"} {
 		body, kind := multipartBody(t, map[string][]string{
 			"slug": {slug}, "title": {slug}, "description": {"bulk project"}, "text": {"body"},
-			"type": {"Article"}, "status": {"Draft"},
+			"type": {"Article"}, "lifecycle": {"draft"}, "visibility": {"private"},
 		}, []multipartTestFile{{Field: "images", Filename: slug + ".png", Contents: tinyPNG()}})
 		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 		req.Header.Set("Content-Type", kind)
@@ -1279,9 +1635,8 @@ func TestBulkProjectDeletion(t *testing.T) {
 }
 
 func TestAccountAssetStatsAndAssetIndex(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	var archive bytes.Buffer
 	archiveWriter := zip.NewWriter(&archive)
@@ -1304,7 +1659,7 @@ func TestAccountAssetStatsAndAssetIndex(t *testing.T) {
 	})
 	body, kind := multipartBody(t, map[string][]string{
 		"slug": {"asset-counts"}, "title": {"Asset Counts"}, "description": {"assets"}, "text": {"body"},
-		"type": {"Article"}, "status": {"Published"}, "new_asset_metadata": {string(metadata)},
+		"type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"}, "new_asset_metadata": {string(metadata)},
 	}, []multipartTestFile{
 		{Field: "images", Filename: "cover.png", Contents: tinyPNG()},
 		{Field: "assets", Filename: "audio.mp3", Contents: append([]byte("ID3"), make([]byte, 64)...)},
@@ -1364,9 +1719,8 @@ func TestAccountAssetStatsAndAssetIndex(t *testing.T) {
 }
 
 func TestUserPhotoBecomesDefaultAboutImage(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	body, kind := multipartBody(t, nil, []multipartTestFile{{Field: "photo", Filename: "owner.png", Contents: tinyPNG()}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/account/photo", body)
@@ -1402,9 +1756,8 @@ func TestUserPhotoBecomesDefaultAboutImage(t *testing.T) {
 }
 
 func TestAuthenticatedFaviconUpload(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	icon := []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00}
 	body, kind := multipartBody(t, nil, []multipartTestFile{{Field: "favicon", Filename: "favicon.ico", Contents: icon}})
@@ -1522,15 +1875,14 @@ func TestRegistrationFaviconAndLocalBackup(t *testing.T) {
 }
 
 func TestProjectImageSequenceSupportsNewUploads(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	metadata, _ := json.Marshal([]map[string]string{{"title": "first"}, {"title": "second"}})
 	sequence, _ := json.Marshal([]string{"new:1", "new:0"})
 	body, kind := multipartBody(t, map[string][]string{
 		"title": {"Sequenced collection"}, "description": {"Order test."}, "text": {"Body."},
-		"type": {"Collection"}, "status": {"Draft"},
+		"type": {"Photographic"}, "lifecycle": {"draft"}, "visibility": {"private"},
 		"new_image_metadata": {string(metadata)}, "image_sequence": {string(sequence)},
 	}, []multipartTestFile{
 		{Field: "images", Filename: "first.png", Contents: tinyPNG()},
@@ -1560,9 +1912,8 @@ func TestProjectImageSequenceSupportsNewUploads(t *testing.T) {
 }
 
 func TestAccountExportIsZIPAttachment(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, _ := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	res, err := client.Get(server.URL + "/api/account/export")
 	if err != nil {
@@ -1607,14 +1958,119 @@ func TestAccountExportIsZIPAttachment(t *testing.T) {
 	if !found {
 		t.Fatal("export ZIP is missing content.json")
 	}
-	if manifest.Version != 7 {
-		t.Fatalf("export manifest version = %d, want 7", manifest.Version)
+	if manifest.Version != store.ContentExportVersion {
+		t.Fatalf("export manifest version = %d, want %d", manifest.Version, store.ContentExportVersion)
 	}
 	if !manifest.HouseOrbitGlobals.Initialized {
 		t.Fatal("export manifest is missing House orbital defaults")
 	}
 	if manifest.ProjectIndexLayout != "classic" {
 		t.Fatalf("export manifest project layout = %q, want classic", manifest.ProjectIndexLayout)
+	}
+}
+
+func TestAccountV7ArchiveRoundTripRestore(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	res, err := client.Get(server.URL + "/api/account/export")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("export status = %d", res.StatusCode)
+	}
+
+	body, kind := multipartBody(t, nil, []multipartTestFile{{Field: "archive", Filename: "v7-site-archive.zip", Contents: payload}})
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/account/restore", body)
+	req.Header.Set("Content-Type", kind)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		contents, _ := io.ReadAll(res.Body)
+		t.Fatalf("v7 round-trip restore = %d: %s", res.StatusCode, contents)
+	}
+}
+
+func TestAccountRestoreRejectsTamperedOntologyManifest(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	res, err := client.Get(server.URL + "/api/account/export")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(payload), int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest store.ContentExport
+	for _, file := range archive.File {
+		if file.Name != "content.json" {
+			continue
+		}
+		reader, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = json.NewDecoder(reader).Decode(&manifest)
+		_ = reader.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		break
+	}
+	if manifest.Version != store.ContentExportVersion || manifest.Integrity.OntologySHA256 == "" {
+		t.Fatalf("unexpected exported manifest = %#v", manifest.Integrity)
+	}
+	manifest.Integrity.OntologySHA256 = strings.Repeat("0", 64)
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tampered bytes.Buffer
+	writer := zip.NewWriter(&tampered)
+	entry, err := writer.Create("content.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(manifestJSON); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	body, kind := multipartBody(t, nil, []multipartTestFile{{Field: "archive", Filename: "tampered.zip", Contents: tampered.Bytes()}})
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/account/restore", body)
+	req.Header.Set("Content-Type", kind)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusUnprocessableEntity {
+		contents, _ := io.ReadAll(res.Body)
+		t.Fatalf("tampered restore status = %d: %s", res.StatusCode, contents)
+	}
+	contents, _ := io.ReadAll(res.Body)
+	if !bytes.Contains(contents, []byte("integrity")) {
+		t.Fatalf("tampered restore response = %s", contents)
 	}
 }
 
@@ -1625,16 +2081,15 @@ func TestHouseWordCountUsesWholeWords(t *testing.T) {
 }
 
 func TestProjectCanReuseExistingAsset(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
 
 	metadata, _ := json.Marshal([]map[string]any{{
 		"title": "source notes", "display_mode": "inline", "download_enabled": true,
 	}})
 	body, kind := multipartBody(t, map[string][]string{
 		"slug": {"asset-source"}, "title": {"Asset Source"}, "text": {"source"},
-		"type": {"Article"}, "status": {"Published"}, "new_asset_metadata": {string(metadata)},
+		"type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"}, "new_asset_metadata": {string(metadata)},
 	}, []multipartTestFile{{Field: "assets", Filename: "source.txt", Contents: []byte("shared file\n")}})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", kind)
@@ -1668,7 +2123,7 @@ func TestProjectCanReuseExistingAsset(t *testing.T) {
 	}})
 	body, kind = multipartBody(t, map[string][]string{
 		"slug": {"asset-target"}, "title": {"Asset Target"}, "text": {"target"},
-		"type": {"Article"}, "status": {"Published"}, "library_assets": {string(reused)},
+		"type": {"Article"}, "lifecycle": {"published"}, "visibility": {"public"}, "library_assets": {string(reused)},
 	}, nil)
 	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
 	req.Header.Set("Content-Type", kind)
@@ -1698,13 +2153,13 @@ func TestProjectCanReuseExistingAsset(t *testing.T) {
 }
 
 func TestPrivateExhibitionReviewLinks(t *testing.T) {
-	server, client, csrf := newTestServer(t)
+	server, client, csrf := newAuthenticatedTestServer(t)
 	defer server.Close()
-	registerTestUser(t, server, client, csrf)
+
 	publicClient := &http.Client{}
 
 	payload, _ := json.Marshal(map[string]any{
-		"title": "Private Arrangement", "slug": "private-arrangement", "status": "Draft",
+		"title": "Private Arrangement", "slug": "private-arrangement", "lifecycle": "draft", "visibility": "private",
 		"curated_project_ids": []int64{77},
 	})
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/exhibitions", bytes.NewReader(payload))
@@ -1789,4 +2244,365 @@ func TestPrivateExhibitionReviewLinks(t *testing.T) {
 		t.Fatalf("revoked exhibition review = %d", res.StatusCode)
 	}
 	res.Body.Close()
+}
+
+func TestAccountResourceRelationshipCRUD(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	createProject := func(title string) store.PublicProject {
+		t.Helper()
+		body, kind := multipartBody(t, map[string][]string{
+			"title":     {title},
+			"type":      {"Document"},
+			"lifecycle": {"draft"}, "visibility": {"private"},
+		}, nil)
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+		req.Header.Set("Content-Type", kind)
+		req.Header.Set("X-CSRF-Token", csrf)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusCreated {
+			t.Fatalf("create project %q = %d", title, res.StatusCode)
+		}
+		var response struct {
+			Project store.PublicProject `json:"project"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Project
+	}
+
+	first := createProject("First resource")
+	second := createProject("Second resource")
+	payload := fmt.Sprintf(`{"source_resource_id":%q,"target_resource_id":%q,"type":"documents","role":"study"}`, first.ResourceID, second.ResourceID)
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/account/resource-relationships", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		defer res.Body.Close()
+		t.Fatalf("create relationship = %d", res.StatusCode)
+	}
+	var created struct {
+		Relationship store.ResourceRelationship `json:"relationship"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if created.Relationship.ID == 0 || created.Relationship.Type != store.RelationshipDocuments || created.Relationship.ManagedBy != "" {
+		t.Fatalf("created relationship = %#v", created.Relationship)
+	}
+
+	res, err = client.Get(server.URL + "/api/account/resources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ontology struct {
+		RelationshipTypes []string                     `json:"relationship_types"`
+		Relationships     []store.ResourceRelationship `json:"relationships"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&ontology); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(ontology.RelationshipTypes) == 0 || len(ontology.Relationships) == 0 {
+		t.Fatalf("ontology relationship payload = %#v", ontology)
+	}
+
+	payload = fmt.Sprintf(`{"source_resource_id":%q,"target_resource_id":%q,"type":"derived_from","position":2}`, first.ResourceID, second.ResourceID)
+	req, _ = http.NewRequest(http.MethodPut, server.URL+"/api/account/resource-relationships/"+strconv.FormatInt(created.Relationship.ID, 10), strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		defer res.Body.Close()
+		t.Fatalf("update relationship = %d", res.StatusCode)
+	}
+	var updated struct {
+		Relationship store.ResourceRelationship `json:"relationship"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&updated); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if updated.Relationship.ID != created.Relationship.ID || updated.Relationship.Type != store.RelationshipDerivedFrom || updated.Relationship.Position != 2 {
+		t.Fatalf("updated relationship = %#v", updated.Relationship)
+	}
+
+	req, _ = http.NewRequest(http.MethodDelete, server.URL+"/api/account/resource-relationships/"+strconv.FormatInt(created.Relationship.ID, 10), nil)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("delete relationship = %d", res.StatusCode)
+	}
+}
+
+func TestOwnerResourceCollectionsCRUDAndMembership(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	body, kind := multipartBody(t, map[string][]string{
+		"slug": {"collection-source"}, "title": {"Collection Source"}, "text": {"body"},
+		"type": {"Document"}, "lifecycle": {"draft"}, "visibility": {"private"},
+	}, nil)
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/projects", body)
+	req.Header.Set("Content-Type", kind)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create source project = %d", res.StatusCode)
+	}
+	var projectPayload struct {
+		Project store.PublicProject `json:"project"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&projectPayload); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if projectPayload.Project.ResourceID == "" {
+		t.Fatal("project missing resource id")
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"title": "Working Set", "description": "Internal only", "purpose": "working_set",
+		"members": []map[string]any{{"resource_id": projectPayload.Project.ResourceID, "position": 1}},
+	})
+	req, _ = http.NewRequest(http.MethodPost, server.URL+"/api/account/collections", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusCreated {
+		contents, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		t.Fatalf("create collection = %d: %s", res.StatusCode, contents)
+	}
+	var created struct {
+		Collection store.Collection             `json:"collection"`
+		Members    []store.CollectionMemberItem `json:"members"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if created.Collection.ResourceID == "" || len(created.Members) != 1 || created.Members[0].ResourceID != projectPayload.Project.ResourceID {
+		t.Fatalf("created collection = %#v members=%#v", created.Collection, created.Members)
+	}
+
+	res, err = client.Get(server.URL + "/api/account/collections?include_members=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("list collections = %d", res.StatusCode)
+	}
+	var listed struct {
+		Collections []struct {
+			Collection store.CollectionSummary      `json:"collection"`
+			Members    []store.CollectionMemberItem `json:"members"`
+		} `json:"collections"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&listed); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(listed.Collections) != 1 || listed.Collections[0].Collection.MemberCount != 1 || len(listed.Collections[0].Members) != 1 {
+		t.Fatalf("listed collections = %#v", listed.Collections)
+	}
+
+	updatePayload, _ := json.Marshal(map[string]any{
+		"title": "Working Set Revised", "description": "Still internal", "purpose": "selection", "archived": true,
+		"members": []map[string]any{{"resource_id": projectPayload.Project.ResourceID, "position": 1}},
+	})
+	req, _ = http.NewRequest(http.MethodPut, fmt.Sprintf("%s/api/account/collections/%d", server.URL, created.Collection.ID), bytes.NewReader(updatePayload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("update collection = %d", res.StatusCode)
+	}
+	var updated struct {
+		Collection store.Collection `json:"collection"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&updated); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if updated.Collection.Title != "Working Set Revised" || !updated.Collection.Archived() || updated.Collection.Purpose != store.CollectionPurposeSelection {
+		t.Fatalf("updated collection = %#v", updated.Collection)
+	}
+
+	publicClient := &http.Client{Transport: server.Client().Transport}
+	res, err = publicClient.Get(server.URL + "/api/account/collections")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("public collection API = %d, want 401", res.StatusCode)
+	}
+	res.Body.Close()
+
+	req, _ = http.NewRequest(http.MethodDelete, fmt.Sprintf("%s/api/account/collections/%d", server.URL, created.Collection.ID), nil)
+	req.Header.Set("X-CSRF-Token", csrf)
+	res, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("delete collection = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	res, err = client.Get(server.URL + "/api/projects/collection-source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("collection deletion affected member project = %d", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
+func TestRequestPersistsDuePublicationTransitions(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "database.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC()
+	past := now.Add(-time.Minute)
+	scheduled, err := st.CreateProject(store.Project{Title: "Timed", Slug: "timed", Text: "body", Type: store.ProjectTypeDocument, Publication: store.PublicationState{Lifecycle: store.LifecycleDraft, Visibility: store.VisibilityPublic, PublishAt: &past}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := auth.NewSessionManager("01234567890123456789012345678901", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(New(Config{DataDir: dataDir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, st, sessions).Handler())
+	defer server.Close()
+
+	res, err := server.Client().Get(server.URL + "/api/projects/timed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("scheduled project request = %d", res.StatusCode)
+	}
+	persisted, err := st.ProjectByID(scheduled.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Publication.Lifecycle != store.LifecyclePublished || persisted.PublishedVersion == nil {
+		t.Fatalf("request did not persist scheduled publish: %#v", persisted.Publication)
+	}
+
+	unpublishPast := time.Now().UTC().Add(-time.Second)
+	persisted.Publication.UnpublishAt = &unpublishPast
+	if _, err := st.UpdateProject(persisted.ID, persisted); err != nil {
+		t.Fatal(err)
+	}
+	res, err = server.Client().Get(server.URL + "/api/projects/timed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("scheduled unpublish request = %d", res.StatusCode)
+	}
+	persisted, err = st.ProjectByID(scheduled.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Publication.Lifecycle != store.LifecycleArchived {
+		t.Fatalf("request did not persist scheduled archive: %#v", persisted.Publication)
+	}
+}
+
+func TestAboutVisibilitySeparatesPublicUnlistedAndPrivate(t *testing.T) {
+	server, client, csrf := newAuthenticatedTestServer(t)
+	defer server.Close()
+
+	publish := func(visibility string) {
+		body, contentType := multipartBody(t, map[string][]string{
+			"text": {"About visibility test"}, "action": {"publish"}, "contact_links": {"[]"}, "visibility": {visibility},
+		}, nil)
+		req, _ := http.NewRequest(http.MethodPut, server.URL+"/api/admin/about", body)
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("X-CSRF-Token", csrf)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("publish about %s = %d: %s", visibility, res.StatusCode, payload)
+		}
+	}
+
+	publicClient := &http.Client{Transport: server.Client().Transport}
+	publish(store.VisibilityUnlisted)
+	res, err := publicClient.Get(server.URL + "/api/about")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("unlisted about = %d", res.StatusCode)
+	}
+	var payload struct {
+		About store.PublicAboutPage `json:"about"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if payload.About.Visibility != store.VisibilityUnlisted {
+		t.Fatalf("unlisted visibility = %q", payload.About.Visibility)
+	}
+
+	publish(store.VisibilityPrivate)
+	res, err = publicClient.Get(server.URL + "/api/about")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("private public about = %d", res.StatusCode)
+	}
+	res, err = client.Get(server.URL + "/api/about")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("private owner about = %d", res.StatusCode)
+	}
 }

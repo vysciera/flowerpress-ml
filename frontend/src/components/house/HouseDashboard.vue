@@ -289,7 +289,7 @@ function displayNodeType(node) {
   return node?.subtitle || node?.kind || 'node'
 }
 function projectMarkClass(node) {
-  return ['article', 'document', 'collection', 'artifact', 'application'].includes(node?.kind) ? `project-type-mark--${node.kind}` : ''
+  return ['article', 'photographic', 'document', 'collection', 'artifact', 'application'].includes(node?.kind) ? `project-type-mark--${node.kind}` : ''
 }
 function saveCard() {
   if (!cardNode.value) return

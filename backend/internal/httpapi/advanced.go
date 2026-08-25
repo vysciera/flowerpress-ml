@@ -60,18 +60,8 @@ func (s *Server) listExhibitions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getExhibition(w http.ResponseWriter, r *http.Request) {
-	_, signedIn := s.currentUser(r)
 	slug := strings.TrimSpace(r.PathValue("slug"))
-	reviewToken := strings.TrimSpace(r.URL.Query().Get("review"))
-	includePrivate := signedIn
-	if !signedIn && reviewToken != "" {
-		candidate, redirected, err := s.store.ExhibitionBySlugWithRedirect(slug, true)
-		if err == nil && s.store.ValidateExhibitionReviewToken(candidate.ID, reviewToken) {
-			writeJSON(w, http.StatusOK, map[string]any{"exhibition": candidate, "redirected": redirected, "review": true})
-			return
-		}
-	}
-	exhibition, redirected, err := s.store.ExhibitionBySlugWithRedirect(slug, includePrivate)
+	exhibition, redirected, err := s.store.ExhibitionBySlugWithRedirect(slug, true)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "exhibition not found")
 		return
@@ -80,7 +70,20 @@ func (s *Server) getExhibition(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"exhibition": exhibition, "redirected": redirected})
+	access, explicitReview := s.publicationAccessContext(r, exhibition.ResourceID)
+	if explicitReview && !access.Reviewer {
+		writeError(w, http.StatusNotFound, "exhibition not found")
+		return
+	}
+	if !store.CanViewPublication(exhibition.Publication, time.Now().UTC(), access) {
+		writeError(w, http.StatusNotFound, "exhibition not found")
+		return
+	}
+	payload := map[string]any{"exhibition": exhibition, "redirected": redirected}
+	if access.Reviewer {
+		payload["review"] = true
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func parseExhibitionTime(raw string) (time.Time, error) {
@@ -102,7 +105,10 @@ func (s *Server) saveExhibition(w http.ResponseWriter, r *http.Request, user sto
 		Title             string                 `json:"title"`
 		Slug              string                 `json:"slug"`
 		Text              string                 `json:"text"`
-		Status            string                 `json:"status"`
+		Lifecycle         string                 `json:"lifecycle"`
+		Visibility        string                 `json:"visibility"`
+		PublishAt         string                 `json:"publish_at"`
+		UnpublishAt       string                 `json:"unpublish_at"`
 		CuratedProjectIDs []int64                `json:"curated_project_ids"`
 		Items             []store.ExhibitionItem `json:"items"`
 		StartsAt          string                 `json:"starts_at"`
@@ -135,11 +141,45 @@ func (s *Server) saveExhibition(w http.ResponseWriter, r *http.Request, user sto
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	publishAt, err := parseExhibitionTime(input.PublishAt)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid exhibition publication time")
+		return
+	}
+	unpublishAt, err := parseExhibitionTime(input.UnpublishAt)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid exhibition unpublish time")
+		return
+	}
+	publication := store.PublicationState{}
+	if strings.TrimSpace(input.Lifecycle) != "" || strings.TrimSpace(input.Visibility) != "" || !publishAt.IsZero() || !unpublishAt.IsZero() {
+		lifecycle := strings.ToLower(strings.TrimSpace(input.Lifecycle))
+		visibility := strings.ToLower(strings.TrimSpace(input.Visibility))
+		switch lifecycle {
+		case store.LifecycleDraft, store.LifecyclePublished, store.LifecycleArchived:
+		default:
+			writeError(w, http.StatusUnprocessableEntity, "lifecycle must be draft, published, or archived")
+			return
+		}
+		switch visibility {
+		case store.VisibilityPublic, store.VisibilityUnlisted, store.VisibilityPrivate:
+		default:
+			writeError(w, http.StatusUnprocessableEntity, "visibility must be public, unlisted, or private")
+			return
+		}
+		publication = store.PublicationState{Lifecycle: lifecycle, Visibility: visibility}
+		if !publishAt.IsZero() {
+			publication.PublishAt = &publishAt
+		}
+		if !unpublishAt.IsZero() {
+			publication.UnpublishAt = &unpublishAt
+		}
+	}
 	preserveRedirect := true
 	if input.PreserveRedirect != nil {
 		preserveRedirect = *input.PreserveRedirect
 	}
-	exhibition, err := s.store.SaveExhibitionWithRedirect(store.Exhibition{ID: input.ID, Title: input.Title, Slug: input.Slug, Text: input.Text, Status: input.Status, CuratedProjectIDs: input.CuratedProjectIDs, Items: input.Items, StartsAt: startsAt, EndsAt: endsAt}, preserveRedirect)
+	exhibition, err := s.store.SaveExhibitionWithRedirect(store.Exhibition{ID: input.ID, Title: input.Title, Slug: input.Slug, Text: input.Text, Publication: publication, CuratedProjectIDs: input.CuratedProjectIDs, Items: input.Items, StartsAt: startsAt, EndsAt: endsAt}, preserveRedirect)
 	if errors.Is(err, store.ErrSlugTaken) {
 		writeError(w, http.StatusConflict, "exhibition slug is already in use")
 		return
@@ -149,7 +189,7 @@ func (s *Server) saveExhibition(w http.ResponseWriter, r *http.Request, user sto
 		return
 	}
 	public, _ := s.store.ExhibitionBySlug(exhibition.Slug, true)
-	s.audit(user, "save", "exhibition", strconv.FormatInt(exhibition.ID, 10), map[string]any{"slug": exhibition.Slug, "status": exhibition.Status})
+	s.audit(user, "save", "exhibition", strconv.FormatInt(exhibition.ID, 10), map[string]any{"slug": exhibition.Slug, "lifecycle": exhibition.Publication.Lifecycle, "visibility": exhibition.Publication.Visibility})
 	status := http.StatusOK
 	if r.Method == http.MethodPost {
 		status = http.StatusCreated
@@ -192,36 +232,29 @@ func (s *Server) listExhibitionReviewLinks(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"review_links": s.store.ExhibitionReviewLinks(exhibition.ID)})
 }
 
-func parseReviewExpiration(expiresIn int, expiresUnit, expiresAtRaw string) (time.Time, error) {
+func parseReviewExpiration(expiresIn int, expiresUnit string) (time.Time, error) {
 	unit := strings.ToLower(strings.TrimSpace(expiresUnit))
-	if unit == "never" || (expiresIn == 0 && strings.TrimSpace(expiresAtRaw) == "") {
+	if unit == "never" || expiresIn == 0 {
 		return time.Time{}, nil
 	}
-	if expiresIn > 0 {
-		if expiresIn > 365 {
-			return time.Time{}, errors.New("review expiration is too long")
-		}
-		var duration time.Duration
-		switch unit {
-		case "hour", "hours":
-			duration = time.Duration(expiresIn) * time.Hour
-		case "day", "days":
-			duration = time.Duration(expiresIn) * 24 * time.Hour
-		case "week", "weeks":
-			duration = time.Duration(expiresIn) * 7 * 24 * time.Hour
-		default:
-			return time.Time{}, errors.New("review expiration unit must be hours, days, weeks, or never")
-		}
-		if duration > 365*24*time.Hour {
-			return time.Time{}, errors.New("review expiration cannot exceed one year")
-		}
-		return time.Now().UTC().Add(duration), nil
-	}
-	expiresAt, err := parseOptionalTime(expiresAtRaw)
-	if err != nil || (!expiresAt.IsZero() && !expiresAt.After(time.Now().UTC())) {
+	if expiresIn < 0 || expiresIn > 365 {
 		return time.Time{}, errors.New("review expiration is invalid")
 	}
-	return expiresAt, nil
+	var duration time.Duration
+	switch unit {
+	case "hour", "hours":
+		duration = time.Duration(expiresIn) * time.Hour
+	case "day", "days":
+		duration = time.Duration(expiresIn) * 24 * time.Hour
+	case "week", "weeks":
+		duration = time.Duration(expiresIn) * 7 * 24 * time.Hour
+	default:
+		return time.Time{}, errors.New("review expiration unit must be hours, days, weeks, or never")
+	}
+	if duration > 365*24*time.Hour {
+		return time.Time{}, errors.New("review expiration cannot exceed one year")
+	}
+	return time.Now().UTC().Add(duration), nil
 }
 
 func (s *Server) createExhibitionReviewLink(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -233,13 +266,12 @@ func (s *Server) createExhibitionReviewLink(w http.ResponseWriter, r *http.Reque
 		Label       string `json:"label"`
 		ExpiresIn   int    `json:"expires_in"`
 		ExpiresUnit string `json:"expires_unit"`
-		ExpiresAt   string `json:"expires_at,omitempty"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	expiresAt, err := parseReviewExpiration(input.ExpiresIn, input.ExpiresUnit, input.ExpiresAt)
+	expiresAt, err := parseReviewExpiration(input.ExpiresIn, input.ExpiresUnit)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -298,45 +330,15 @@ func (s *Server) createReviewLink(w http.ResponseWriter, r *http.Request, user s
 		Label       string `json:"label"`
 		ExpiresIn   int    `json:"expires_in"`
 		ExpiresUnit string `json:"expires_unit"`
-		ExpiresAt   string `json:"expires_at,omitempty"` // legacy clients
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var expiresAt time.Time
-	unit := strings.ToLower(strings.TrimSpace(input.ExpiresUnit))
-	if unit == "never" || (input.ExpiresIn == 0 && strings.TrimSpace(input.ExpiresAt) == "") {
-		expiresAt = time.Time{}
-	} else if input.ExpiresIn > 0 {
-		if input.ExpiresIn > 365 {
-			writeError(w, http.StatusUnprocessableEntity, "review expiration is too long")
-			return
-		}
-		var duration time.Duration
-		switch unit {
-		case "hour", "hours":
-			duration = time.Duration(input.ExpiresIn) * time.Hour
-		case "day", "days":
-			duration = time.Duration(input.ExpiresIn) * 24 * time.Hour
-		case "week", "weeks":
-			duration = time.Duration(input.ExpiresIn) * 7 * 24 * time.Hour
-		default:
-			writeError(w, http.StatusUnprocessableEntity, "review expiration unit must be hours, days, weeks, or never")
-			return
-		}
-		if duration > 365*24*time.Hour {
-			writeError(w, http.StatusUnprocessableEntity, "review expiration cannot exceed one year")
-			return
-		}
-		expiresAt = time.Now().UTC().Add(duration)
-	} else {
-		var err error
-		expiresAt, err = parseOptionalTime(input.ExpiresAt)
-		if err != nil || (!expiresAt.IsZero() && !expiresAt.After(time.Now().UTC())) {
-			writeError(w, http.StatusUnprocessableEntity, "review expiration is invalid")
-			return
-		}
+	expiresAt, err := parseReviewExpiration(input.ExpiresIn, input.ExpiresUnit)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
 	}
 	token := randomFilename() + randomFilename()
 	link, err := s.store.CreateReviewLink(project.ID, input.Label, store.HashReviewToken(token), expiresAt)
@@ -377,10 +379,10 @@ func (s *Server) revokeReviewLink(w http.ResponseWriter, r *http.Request, user s
 
 func (s *Server) bulkProjects(w http.ResponseWriter, r *http.Request, user store.User) {
 	var input struct {
-		IDs    []int64 `json:"ids"`
-		Status string  `json:"status"`
-		Group  string  `json:"group"`
-		Delete bool    `json:"delete"`
+		IDs        []int64 `json:"ids"`
+		Lifecycle  string  `json:"lifecycle"`
+		Visibility string  `json:"visibility"`
+		Delete     bool    `json:"delete"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -413,7 +415,11 @@ func (s *Server) bulkProjects(w http.ResponseWriter, r *http.Request, user store
 		return
 	}
 
-	projects, err := s.store.BulkUpdateProjects(input.IDs, input.Status, input.Group)
+	if strings.TrimSpace(input.Lifecycle) == "" && strings.TrimSpace(input.Visibility) == "" {
+		writeError(w, http.StatusUnprocessableEntity, "lifecycle or visibility is required")
+		return
+	}
+	projects, err := s.store.BulkUpdateProjectsPublication(input.IDs, store.BulkPublicationUpdate{Lifecycle: input.Lifecycle, Visibility: input.Visibility})
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -423,17 +429,18 @@ func (s *Server) bulkProjects(w http.ResponseWriter, r *http.Request, user store
 		out = append(out, project.Public())
 	}
 	s.reconcilePublicHouseOrbitSettings()
-	s.audit(user, "bulk-update", "projects", "", map[string]any{"ids": input.IDs, "status": input.Status, "group": input.Group})
+	s.audit(user, "bulk-update", "projects", "", map[string]any{"ids": input.IDs, "lifecycle": input.Lifecycle, "visibility": input.Visibility})
 	writeJSON(w, http.StatusOK, map[string]any{"message": "projects updated", "projects": out, "deleted": 0})
 }
 
 func (s *Server) bulkMedia(w http.ResponseWriter, r *http.Request, user store.User) {
 	var input struct {
-		IDs          []int64 `json:"ids"`
-		Title        string  `json:"title"`
-		AltText      string  `json:"alt_text"`
-		Regenerate   bool    `json:"regenerate"`
-		DeleteUnused bool    `json:"delete_unused"`
+		IDs              []int64 `json:"ids"`
+		Title            string  `json:"title"`
+		AltText          string  `json:"alt_text"`
+		Regenerate       bool    `json:"regenerate"`
+		DeleteUnused     bool    `json:"delete_unused"`
+		DeleteReferenced bool    `json:"delete_referenced"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -458,7 +465,34 @@ func (s *Server) bulkMedia(w http.ResponseWriter, r *http.Request, user store.Us
 			}
 		}
 	}
-	if input.DeleteUnused {
+	if input.DeleteReferenced {
+		// Explicit recovery escape hatch: selected media can be removed even
+		// when stale canonical references keep usage_count above zero. Reuse
+		// the storage reconciler so Project images, About/avatar references,
+		// Photograph identities, memberships, revisions, and MediaAssets are
+		// detached as one canonical operation before bytes are removed.
+		assets := make([]store.MediaAsset, 0, len(selected))
+		paths := make([]string, 0, len(selected))
+		for id := range selected {
+			asset, err := s.store.MediaAssetByID(id)
+			if err != nil {
+				continue
+			}
+			assets = append(assets, asset)
+			paths = append(paths, asset.Path)
+		}
+		if len(paths) > 0 {
+			if _, err := s.store.ReconcileMissingStorage(paths); err != nil {
+				writeError(w, http.StatusConflict, "could not detach selected media references: "+err.Error())
+				return
+			}
+		}
+		for _, asset := range assets {
+			removeUpload(s.config.DataDir, asset.Path)
+			s.removeProcessedImage(asset.Derivatives, asset.PosterPath)
+			deleted++
+		}
+	} else if input.DeleteUnused {
 		for _, asset := range s.store.MediaAssets() {
 			if _, ok := selected[asset.ID]; !ok || asset.UsageCount > 0 {
 				continue
@@ -468,11 +502,11 @@ func (s *Server) bulkMedia(w http.ResponseWriter, r *http.Request, user store.Us
 				continue
 			}
 			removeUpload(s.config.DataDir, deletedAsset.Path)
-			s.removeDerivatives(deletedAsset.Derivatives)
+			s.removeProcessedImage(deletedAsset.Derivatives, deletedAsset.PosterPath)
 			deleted++
 		}
 	}
-	s.audit(user, "bulk-update", "media", "", map[string]any{"ids": input.IDs, "regenerated": regenerated, "deleted": deleted})
+	s.audit(user, "bulk-update", "media", "", map[string]any{"ids": input.IDs, "regenerated": regenerated, "deleted": deleted, "delete_referenced": input.DeleteReferenced})
 	writeJSON(w, http.StatusOK, map[string]any{"message": "media updated", "updated": len(updated), "regenerated": regenerated, "deleted": deleted})
 }
 
@@ -531,11 +565,12 @@ func (s *Server) deploymentStatus(w http.ResponseWriter, _ *http.Request, _ stor
 	available, total := diskSpace(s.config.DataDir)
 	lastBackup := latestBackup(filepath.Join(s.config.DataDir, "backups"))
 	settings := s.store.Settings()
+	databaseStatus, databaseStatusErr := s.store.DatabaseStatus()
 	status := map[string]any{
 		"application": "neworigami", "site_title": settings.SiteTitle, "version": s.config.Version, "commit": s.config.Commit,
 		"go_version": runtime.Version(), "go_os": runtime.GOOS, "go_arch": runtime.GOARCH,
 		"started_at": s.startedAt, "uptime_seconds": int64(time.Since(s.startedAt).Seconds()),
-		"server_time": time.Now().UTC(), "database": "sqlite", "database_schema": 1,
+		"server_time": time.Now().UTC(), "database": "sqlite", "database_schema": store.DatabaseSchemaVersion,
 		"database_integrity": integrity, "database_file": filepath.Base(s.store.DatabasePath()), "media_records": len(media),
 		"project_file_records": assetCount, "audio_processor": binaryPath("ffmpeg"), "audio_inspector": binaryPath("ffprobe"), "pdf_inspector": pdfInfoBinary(),
 		"data_directory_writable": writableDirectory(s.config.DataDir), "uploads_writable": writableDirectory(filepath.Join(s.config.DataDir, "uploads")),
@@ -543,6 +578,16 @@ func (s *Server) deploymentStatus(w http.ResponseWriter, _ *http.Request, _ stor
 		"image_processor": magickBinary(), "contact_sheet_font": contactSheetFont(magickBinary()), "responsive_derivatives": magickBinary() != "", "pending_image_jobs": len(s.imageQueue),
 		"max_image_bytes": s.config.MaxImageBytes, "max_upload_request_bytes": s.config.MaxUploadRequestBytes,
 		"max_image_pixels": s.config.MaxImagePixels, "max_asset_bytes": s.config.MaxAssetBytes, "max_storage_bytes": s.config.MaxStorageBytes,
+	}
+	if databaseStatusErr == nil {
+		status["database_bytes"] = databaseStatus.DatabaseBytes
+		status["database_wal_bytes"] = databaseStatus.WALBytes
+		status["database_journal_mode"] = databaseStatus.JournalMode
+		status["database_foreign_keys"] = databaseStatus.ForeignKeys
+		status["database_incremental_writes"] = databaseStatus.IncrementalWrites
+		status["database_full_rebuilds"] = databaseStatus.FullRebuilds
+		status["database_last_write_ms"] = databaseStatus.LastWriteMS
+		status["database_average_write_ms"] = databaseStatus.AverageWriteMS
 	}
 	issues, summary := s.healthReport()
 	_ = issues
@@ -556,10 +601,16 @@ func (s *Server) deploymentStatus(w http.ResponseWriter, _ *http.Request, _ stor
 	add := func(name, checkStatus, detail string) {
 		checks = append(checks, readinessCheck{Name: name, Status: checkStatus, Detail: detail})
 	}
-	if integrity == "ok" {
-		add("database", "ready", "SQLite integrity check passed")
-	} else {
+	if integrity == "ok" && databaseStatusErr == nil && databaseStatus.ForeignKeyViolations == 0 && databaseStatus.ForeignKeys {
+		add("database", "ready", fmt.Sprintf("SQLite integrity/FK checks passed · WAL %s · %.2f ms avg write", databaseStatus.JournalMode, databaseStatus.AverageWriteMS))
+	} else if integrity != "ok" {
 		add("database", "blocked", integrity)
+	} else if databaseStatusErr != nil {
+		add("database", "blocked", databaseStatusErr.Error())
+	} else if !databaseStatus.ForeignKeys {
+		add("database", "blocked", "SQLite foreign-key enforcement is disabled")
+	} else {
+		add("database", "blocked", fmt.Sprintf("%d foreign-key violation(s)", databaseStatus.ForeignKeyViolations))
 	}
 	if writableDirectory(s.config.DataDir) && writableDirectory(filepath.Join(s.config.DataDir, "uploads")) {
 		add("storage", "ready", "data and uploads directories are writable")
@@ -705,7 +756,7 @@ func (s *Server) healthReport() ([]healthIssue, map[string]int) {
 				entityID := strconv.FormatInt(project.ID, 10) + ":" + asset.ID
 				abs := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(asset.Path))
 				if _, err := os.Stat(abs); err != nil {
-					issues = append(issues, healthIssue{Code: "missing-project-file", Severity: "error", Entity: "project-file", EntityID: entityID, Message: asset.OriginalName + " is missing"})
+					issues = append(issues, healthIssue{Code: "missing-project-file", Severity: "error", Entity: "project-file", EntityID: entityID, Message: asset.OriginalName + " is missing", Repairable: true})
 				} else if asset.SHA256 != "" {
 					if actual, err := fileSHA256(abs); err != nil || actual != asset.SHA256 {
 						issues = append(issues, healthIssue{Code: "project-file-checksum", Severity: "error", Entity: "project-file", EntityID: entityID, Message: asset.OriginalName + " does not match its stored checksum"})
@@ -736,7 +787,7 @@ func (s *Server) healthReport() ([]healthIssue, map[string]int) {
 							continue
 						}
 						if _, err := os.Stat(filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(retained))); err != nil {
-							issues = append(issues, healthIssue{Code: "missing-project-file-version", Severity: "error", Entity: "project-file", EntityID: entityID, Message: fmt.Sprintf("retained version %d of %s is missing", versionIndex+1, asset.OriginalName)})
+							issues = append(issues, healthIssue{Code: "missing-project-file-version", Severity: "error", Entity: "project-file", EntityID: entityID, Message: fmt.Sprintf("retained version %d of %s is missing", versionIndex+1, asset.OriginalName), Repairable: true})
 						}
 					}
 				}
@@ -751,7 +802,7 @@ func (s *Server) healthReport() ([]healthIssue, map[string]int) {
 		}
 		absolute := filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(asset.Path))
 		if _, err := os.Stat(absolute); err != nil {
-			issues = append(issues, healthIssue{Code: "missing-original", Severity: "error", Entity: "media", EntityID: strconv.FormatInt(asset.ID, 10), Message: asset.Path + " is missing", Repairable: false})
+			issues = append(issues, healthIssue{Code: "missing-original", Severity: "error", Entity: "media", EntityID: strconv.FormatInt(asset.ID, 10), Message: asset.Path + " is missing", Repairable: true})
 			continue
 		}
 		if asset.SHA256 == "" || asset.ColorProfile == "" || (asset.Width > 640 && len(asset.Derivatives) == 0) {
@@ -770,6 +821,10 @@ func (s *Server) healthReport() ([]healthIssue, map[string]int) {
 				issues = append(issues, healthIssue{Code: "missing-derivative", Severity: "warning", Entity: "media", EntityID: strconv.FormatInt(asset.ID, 10), Message: derivative.Path + " is missing", Repairable: true})
 			}
 		}
+	}
+	ontology := s.store.OntologyDiagnostics()
+	for _, issue := range ontology.Issues {
+		issues = append(issues, healthIssue{Code: issue.Code, Severity: issue.Severity, Entity: issue.Entity, EntityID: issue.EntityID, Message: issue.Message})
 	}
 	for _, issue := range issues {
 		if issue.Severity == "error" {
@@ -792,10 +847,22 @@ func (s *Server) healthReport() ([]healthIssue, map[string]int) {
 
 func (s *Server) archiveHealth(w http.ResponseWriter, _ *http.Request, _ store.User) {
 	issues, summary := s.healthReport()
-	writeJSON(w, http.StatusOK, map[string]any{"health": summary, "issues": issues, "checked_at": time.Now().UTC()})
+	writeJSON(w, http.StatusOK, map[string]any{"health": summary, "issues": issues, "ontology": s.store.OntologyDiagnostics(), "checked_at": time.Now().UTC()})
 }
 
 func (s *Server) repairArchiveAssets() (repaired, failed int) {
+	// Repair must be able to recover an already-restored damaged archive, not
+	// merely regenerate derivatives. First detach records whose originals no
+	// longer exist and clear missing generated paths; otherwise Photograph
+	// identities can keep ghost MediaAssets permanently in use.
+	missing := missingArchiveStoragePaths(s.store.ContentExport(), filepath.Join(s.config.DataDir, "uploads"))
+	if len(missing) > 0 {
+		if report, err := s.store.ReconcileMissingStorage(missing); err != nil {
+			failed++
+		} else {
+			repaired += len(report.MissingPaths)
+		}
+	}
 	for _, publicAsset := range s.store.MediaAssets() {
 		asset, err := s.store.MediaAssetByID(publicAsset.ID)
 		if err != nil {

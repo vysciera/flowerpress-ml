@@ -164,9 +164,14 @@ func (s *Server) staticExport(w http.ResponseWriter, r *http.Request, _ store.Us
 	exhibitions := s.store.Exhibitions(false)
 	about := s.store.About().Public()
 	settings := s.store.Settings()
+	aboutPublic := store.NormalizeAboutVisibility(about.Visibility) == store.VisibilityPublic
 
-	rootNav := `<nav><a href="index.html">archive</a> · <a href="about.html">about</a>`
-	nestedNav := `<nav><a href="../index.html">archive</a> · <a href="../about.html">about</a>`
+	rootNav := `<nav><a href="index.html">archive</a>`
+	nestedNav := `<nav><a href="../index.html">archive</a>`
+	if aboutPublic {
+		rootNav += ` · <a href="about.html">about</a>`
+		nestedNav += ` · <a href="../about.html">about</a>`
+	}
 	if len(exhibitions) > 0 {
 		rootNav += ` · <a href="exhibitions/index.html">exhibitions</a>`
 		nestedNav += ` · <a href="../exhibitions/index.html">exhibitions</a>`
@@ -281,23 +286,25 @@ func (s *Server) staticExport(w http.ResponseWriter, r *http.Request, _ store.Us
 		return
 	}
 
-	var aboutPage strings.Builder
-	aboutPage.WriteString(pageStart("about — "+settings.SiteTitle, rootNav))
-	aboutPage.WriteString("<main><h1>about</h1>")
-	if about.Image != nil && publicImagePath(about.Image) != "" {
-		target := "media/about/" + filepath.Base(publicImagePath(about.Image))
-		if err := copyFile(filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(publicImagePath(about.Image))), target); err != nil {
-			zw.Close()
-			tmp.Close()
+	if aboutPublic {
+		var aboutPage strings.Builder
+		aboutPage.WriteString(pageStart("about — "+settings.SiteTitle, rootNav))
+		aboutPage.WriteString("<main><h1>about</h1>")
+		if about.Image != nil && publicImagePath(about.Image) != "" {
+			target := "media/about/" + filepath.Base(publicImagePath(about.Image))
+			if err := copyFile(filepath.Join(s.config.DataDir, "uploads", filepath.FromSlash(publicImagePath(about.Image))), target); err != nil {
+				zw.Close()
+				tmp.Close()
+				s.internalError(w, err)
+				return
+			}
+			aboutPage.WriteString(`<figure><img src="` + html.EscapeString(target) + `" alt="` + html.EscapeString(about.Image.AltText) + `"><figcaption>` + html.EscapeString(about.Image.Title) + `</figcaption></figure>`)
+		}
+		aboutPage.WriteString(`<div class=project-text>` + html.EscapeString(about.Text) + `</div></main></body></html>`)
+		if err := writeText("about.html", aboutPage.String()); err != nil {
 			s.internalError(w, err)
 			return
 		}
-		aboutPage.WriteString(`<figure><img src="` + html.EscapeString(target) + `" alt="` + html.EscapeString(about.Image.AltText) + `"><figcaption>` + html.EscapeString(about.Image.Title) + `</figcaption></figure>`)
-	}
-	aboutPage.WriteString(`<div class=project-text>` + html.EscapeString(about.Text) + `</div></main></body></html>`)
-	if err := writeText("about.html", aboutPage.String()); err != nil {
-		s.internalError(w, err)
-		return
 	}
 
 	if len(exhibitions) > 0 {
@@ -571,16 +578,7 @@ func assetPaths(items []store.ProjectAsset) []string {
 
 func (s *Server) publicSettings(w http.ResponseWriter, _ *http.Request) {
 	settings := s.store.Settings()
-	var featured any
-	if settings.FeaturedExhibitionID > 0 {
-		for _, item := range s.store.Exhibitions(false) {
-			if item.ID == settings.FeaturedExhibitionID {
-				featured = item
-				break
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "featured_projects": s.store.FeaturedProjects(), "featured_exhibition": featured})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "featured_projects": s.store.FeaturedProjects(), "featured_articles": s.store.FeaturedArticles()})
 }
 func (s *Server) getSiteSettings(w http.ResponseWriter, _ *http.Request, _ store.User) {
 	writeJSON(w, http.StatusOK, map[string]any{"settings": s.store.Settings(), "projects": s.store.Projects(true), "exhibitions": s.store.Exhibitions(true), "rehearsal": s.store.LastRehearsal()})

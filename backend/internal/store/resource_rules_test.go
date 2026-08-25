@@ -6,13 +6,10 @@ func TestCanonicalResourceRules(t *testing.T) {
 	if got, ok := CanonicalProjectType(" application "); !ok || got != ProjectTypeApplication {
 		t.Fatalf("CanonicalProjectType(application) = %q, %v", got, ok)
 	}
-	if got, ok := CanonicalProjectStatus("UNLISTED"); !ok || got != ProjectStatusUnlisted {
-		t.Fatalf("CanonicalProjectStatus(UNLISTED) = %q, %v", got, ok)
-	}
 	if got, ok := CanonicalApplicationStatus("OFFLINE"); !ok || got != ApplicationStatusOffline {
 		t.Fatalf("CanonicalApplicationStatus(OFFLINE) = %q, %v", got, ok)
 	}
-	if IsProjectStatus("hidden") || IsProjectType("gallery") || IsApplicationStatus("paused") {
+	if IsProjectType("gallery") || IsApplicationStatus("paused") {
 		t.Fatal("invalid resource values accepted")
 	}
 }

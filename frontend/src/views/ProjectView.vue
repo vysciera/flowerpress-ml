@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ProjectAssets from '../components/ProjectAssets.vue'
 import AudioPlayer from '../components/AudioPlayer.vue'
 import AssetViewer from '../components/AssetViewer.vue'
@@ -11,11 +11,13 @@ import { openLightbox } from '../state/lightbox.js'
 import { articleSlug, navigate, projectSlug, route, routeClick } from '../state/router.js'
 import { session } from '../state/session.js'
 
+const FAVICON_URL = '/favicon.ico'
 const articleRoute = route.path.startsWith('/articles/')
 const slug = articleRoute ? articleSlug(route.path) : projectSlug(route.path)
 const resourceBase = articleRoute ? '/articles' : '/projects'
 const apiBase = articleRoute ? '/api/articles' : '/api/projects'
 const project = ref(null)
+const contents = ref([])
 const backlinks = ref([])
 const projectIndex = ref([])
 const loading = ref(true)
@@ -26,11 +28,37 @@ const unlocking = ref(false)
 const slide = ref(0)
 const contactSheetWorkstationOpen = ref(false)
 const assetViewer = ref(null)
+const filmstripRef = ref(null)
 const reviewQuery = computed(() => new URLSearchParams(route.search).get('review') || '')
 let reviewValidationTimer = 0
-const images = computed(() => project.value?.images?.length
+const projectImages = computed(() => project.value?.images?.length
   ? project.value.images
   : (project.value?.image_urls || []).map((url, index) => ({ id: String(index + 1), url, title: '', description: '', date: '', focal_x: 50, focal_y: 50 })))
+const authoredPhotographImages = computed(() => contents.value.filter((item) => item.kind === 'photograph' && item.media?.url).map((item, index) => ({
+  id: `photograph-${item.membership_id || index + 1}`, resource_id: item.resource_id, url: item.media.url, poster_url: item.media.poster_url || '',
+  title: item.title || '', description: item.caption || '', date: item.date || '', alt_text: item.alt_text || item.media.alt_text || item.title || '',
+  width: item.media.width || 0, height: item.media.height || 0, size_bytes: item.media.size_bytes || 0, processing_status: item.media.processing_status || 'ready',
+  srcset: item.media.srcset || '', sources: item.media.sources || [], animated: Boolean(item.media.animated), frame_count: Number(item.media.frame_count) || 0,
+  duration_ms: Number(item.media.duration_ms) || 0, focal_x: 50, focal_y: 50, metadata: { ...(item.metadata || {}) },
+  display_width: item.metadata?.display_width || 'large',
+  spread_id: item.metadata?.spread_id || '',
+  spread_note: item.metadata?.spread_note || '', spread_prose_enabled: item.metadata?.spread_prose_enabled === 'true' || Boolean(item.metadata?.spread_note),
+})))
+const images = computed(() => {
+  const profile = project.value?.presentation_profile || ''
+  const photographic = project.value?.type === 'Photographic' || ['slideshow', 'vertical', 'grid', 'field', 'contact_sheet'].includes(profile)
+  if (!photographic || !authoredPhotographImages.value.length) return projectImages.value
+  const authoredByURL = new Map(authoredPhotographImages.value.map((image) => [image.url, image]))
+  const used = new Set()
+  const out = projectImages.value.map((image) => {
+    const authored = authoredByURL.get(image.url)
+    if (!authored) return image
+    used.add(authored.resource_id || authored.id)
+    return { ...image, ...authored, id: image.id || authored.id, project_image_id: image.id || '', focal_x: image.focal_x || authored.focal_x || 50, focal_y: image.focal_y || authored.focal_y || 50 }
+  })
+  authoredPhotographImages.value.forEach((image) => { if (!used.has(image.resource_id || image.id)) out.push(image) })
+  return out
+})
 const imageCount = computed(() => images.value.length)
 const coverItem = computed(() => {
   if (project.value?.thumbnail_image?.url) return project.value.thumbnail_image
@@ -44,7 +72,50 @@ const related = computed(() => (project.value?.related_project_ids || []).map((i
 const parent = computed(() => projectsByID.value.get(project.value?.parent_project_id))
 const previous = computed(() => projectsByID.value.get(project.value?.previous_project_id))
 const nextProject = computed(() => projectsByID.value.get(project.value?.next_project_id))
-const collectionView = computed(() => project.value?.collection_view || 'Slideshow')
+const presentationProfile = computed(() => project.value?.presentation_profile || '')
+const photographicReading = computed(() => project.value?.type === 'Photographic' || ['slideshow', 'vertical', 'grid', 'field', 'contact_sheet'].includes(presentationProfile.value))
+const primaryPhotographicView = computed(() => presentationProfile.value || 'slideshow')
+const photographicViews = computed(() => {
+  const allowed = new Set(['contact_sheet', 'vertical', 'grid', 'field', 'slideshow'])
+  const out = [primaryPhotographicView.value]
+  for (const value of project.value?.alternate_presentations || []) {
+    if (allowed.has(value) && !out.includes(value)) out.push(value)
+  }
+  return out.filter((value) => allowed.has(value))
+})
+const photographicView = computed(() => {
+  const requested = new URLSearchParams(route.search).get('view') || ''
+  if (photographicViews.value.includes(requested)) return requested
+  return primaryPhotographicView.value
+})
+const photographicNavigationViews = computed(() => [...photographicViews.value])
+const photographicCompositions = computed(() => {
+  const groups = []
+  const explicit = new Map()
+  const emitted = new Set()
+  images.value.forEach((image, index) => {
+    const spreadID = String(image.spread_id || '').trim()
+    if (!spreadID) {
+      groups.push({ key: `image-${image.id || index + 1}`, spread: false, images: [{ image, index }], note: '' })
+      return
+    }
+    if (!explicit.has(spreadID)) explicit.set(spreadID, { key: spreadID, spread: true, images: [], note: '' })
+    const group = explicit.get(spreadID)
+    group.images.push({ image, index })
+    if (!group.note && image.spread_prose_enabled) group.note = image.spread_note || ''
+    if (!emitted.has(spreadID)) {
+      groups.push(group)
+      emitted.add(spreadID)
+    }
+  })
+  return groups
+})
+const compositionByImageIndex = computed(() => {
+  const out = new Map()
+  photographicCompositions.value.forEach((group) => group.images.forEach((entry) => out.set(entry.index, group)))
+  return out
+})
+const activeComposition = computed(() => compositionByImageIndex.value.get(slide.value) || null)
 const projectAssets = computed(() => project.value?.assets || [])
 const articlePages = computed(() => splitMarkdownPages(project.value?.text || ''))
 const currentPage = computed(() => {
@@ -72,6 +143,8 @@ const applicationSlides = computed(() => {
 const applicationImageCount = computed(() => applicationSlides.value.length)
 const activeApplicationImage = computed(() => applicationSlides.value[applicationSlide.value] || coverItem.value)
 const articleReading = computed(() => articleRoute && project.value?.type === 'Article')
+const readerReading = computed(() => articleReading.value || (project.value?.type === 'Document' && presentationProfile.value === 'reader'))
+const standardDocumentReading = computed(() => project.value?.type === 'Document' && !readerReading.value)
 const pagedArticle = computed(() => textualReading.value && project.value?.reading_mode !== 'Continuous' && articlePages.value.length > 1)
 const renderedText = computed(() => pagedArticle.value ? (articlePages.value[currentPage.value - 1] || '') : (project.value?.text || ''))
 const tableOfContents = computed(() => pagedArticle.value
@@ -121,6 +194,29 @@ function openArtifactDocument() {
   else if (artifactDocument.value.download_url) window.location.href = assetURL(artifactDocument.value.download_url)
 }
 function openAt(index) { openLightbox(images.value, index, project.value.title) }
+function handleArticleMediaClick(event) {
+  const target = event.target?.closest?.('[data-article-image-id]')
+  if (!target) return
+  const id = String(target.dataset.articleImageId || '')
+  const index = images.value.findIndex((image) => String(image.id) === id)
+  if (index < 0) return
+  event.preventDefault()
+  openAt(index)
+}
+function photographicViewLabel(value) { return String(value || '').replaceAll('_', ' ') }
+function photographicViewURL(view) {
+  const params = new URLSearchParams(route.search)
+  if (!view || view === primaryPhotographicView.value) params.delete('view')
+  else params.set('view', view)
+  params.delete('page')
+  const search = params.toString()
+  return `${project.value.link_url}${search ? `?${search}` : ''}`
+}
+async function setPhotographicView(view, index = null) {
+  if (Number.isInteger(index) && index >= 0) slide.value = index
+  await navigate(photographicViewURL(view))
+}
+function openSlideshowAt(index) { void setPhotographicView('slideshow', index) }
 function preload(index) {
   if (!imageCount.value) return
   for (const offset of [-1, 1]) {
@@ -131,10 +227,17 @@ function preload(index) {
     image.src = item.url
   }
 }
-watch(slide, preload)
+function centerActiveFilmstripItem() {
+  nextTick(() => {
+    const active = filmstripRef.value?.querySelector('[data-active="true"]')
+    active?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'nearest', inline: 'center' })
+  })
+}
+watch(slide, (index) => { preload(index); centerActiveFilmstripItem() })
 
 async function applyProjectData(data) {
   project.value = data.project
+  contents.value = data.contents || []
   backlinks.value = data.backlinks || []
   locked.value = false
   if (data.redirected) await navigate(data.project.link_url + route.search + window.location.hash, { replace: true, bypassGuard: true })
@@ -146,6 +249,7 @@ async function applyProjectData(data) {
     if (index >= 0) { slide.value = index; queueMicrotask(() => openAt(index)) }
   }
   preload(slide.value)
+  centerActiveFilmstripItem()
 }
 
 async function load() {
@@ -228,7 +332,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="reading-page">
-    
+
     <template v-if="project && locked">
       <div class="page-tools"><a :href="resourceBase" @click="routeClick($event, resourceBase)">← back to {{ articleRoute ? 'articles' : 'projects' }}</a></div>
       <section class="project-lock-panel">
@@ -251,7 +355,6 @@ onBeforeUnmount(() => {
           <time v-if="project.date_year">{{ project.date_year }}</time>
           <span v-if="pagedArticle">page {{ currentPage }} of {{ articlePages.length }}</span>
         </div>
-        <div v-if="project.description?.trim()" class="article-reader-deck markdown-body" v-html="renderMarkdown(project.description)"></div>
       </header>
       <header v-else class="reading-header project-reading-header">
         <div><u>{{ project.title }}</u><i v-if="project.date_year">{{ project.date_year }}</i></div>
@@ -266,7 +369,7 @@ onBeforeUnmount(() => {
           <template v-if="artifactMediaType === 'audio' && artifactAudio">
             <div class="artifact-audio-object">
               <button v-if="coverItem" type="button" class="artifact-audio-cover" @click="openCover"><img :src="imageURL(artifactCover)" :alt="artifactCover.alt_text || artifactTitle" :style="focalStyle(artifactCover)"></button>
-              <div v-else class="artifact-audio-cover artifact-default-cover"><img src="/favicon.ico" alt="Flowerpress favicon"></div>
+              <div v-else class="artifact-audio-cover artifact-default-cover"><img :src="FAVICON_URL" alt="Flowerpress favicon"></div>
               <AudioPlayer :src="assetURL(artifactAudio.playback_url)" :title="artifactAudio.title || artifactAudio.original_name || artifactTitle" :duration="artifactAudio.duration_seconds" :waveform="assetURL(artifactAudio.waveform_url)" />
             </div>
           </template>
@@ -280,7 +383,6 @@ onBeforeUnmount(() => {
             <figcaption v-if="project.show_artifact_image_info !== false && (image.title || image.date || image.description || image.camera || image.lens)"><strong v-if="image.title">{{ image.title }}</strong><i v-if="image.date">{{ image.date }}</i><p v-if="image.description">{{ image.description }}</p><small v-if="image.camera || image.lens">{{ [image.camera, image.lens].filter(Boolean).join(' · ') }}</small></figcaption>
           </figure>
         </div>
-        <div v-if="project.description?.trim()" class="artifact-description-box"><span class="artifact-description-heading">description</span><div class="markdown-body" v-html="renderMarkdown(project.description)"></div></div>
         <a v-if="artifactAsset?.download_enabled && artifactAsset?.download_url" class="artifact-download-link" :href="assetURL(artifactAsset.download_url)">download link</a>
       </section>
 
@@ -289,13 +391,12 @@ onBeforeUnmount(() => {
           <div v-if="activeApplicationImage" class="application-preview-shell">
             <button type="button" class="thumbnail-button application-preview-image" @click="openApplicationImage"><img :src="imageURL(activeApplicationImage)" :srcset="activeApplicationImage.srcset || undefined" :alt="activeApplicationImage.alt_text || activeApplicationImage.title || project.title" :style="focalStyle(activeApplicationImage)"></button>
             <template v-if="applicationImageCount > 1">
-              <button type="button" class="application-slide-arrow application-slide-arrow--previous" aria-label="Previous application image" @click="previousApplicationImage">‹</button>
-              <button type="button" class="application-slide-arrow application-slide-arrow--next" aria-label="Next application image" @click="nextApplicationImage">›</button>
+              <button type="button" class="application-slide-arrow application-slide-arrow--previous" aria-label="Previous application image" @click="previousApplicationImage">←</button>
+              <button type="button" class="application-slide-arrow application-slide-arrow--next" aria-label="Next application image" @click="nextApplicationImage">→</button>
             </template>
           </div>
           <div class="application-launch-panel">
             <span class="application-runtime-state" :data-state="project.application_status || 'offline'">{{ project.application_status || 'offline' }}</span>
-            <div v-if="project.description?.trim()" class="markdown-body application-description" v-html="renderMarkdown(project.description)"></div>
             <a v-if="applicationLaunchable" class="application-launch-button" :href="project.application_url" target="_blank" rel="noopener noreferrer">launch application ↗</a>
             <span v-else class="application-launch-button is-disabled">application unavailable</span>
           </div>
@@ -303,64 +404,82 @@ onBeforeUnmount(() => {
         <article class="reading-copy application-copy"><div class="markdown-body" v-html="renderMarkdown(project.text, { images })"></div></article>
       </section>
 
-      <div v-else class="article-reading-layout" :class="{ 'without-toc': !textualReading || !tableOfContents.length, 'article-reading-layout--reader': articleReading }">
-        <aside v-if="textualReading && tableOfContents.length" class="article-toc" :class="{ 'article-reader-toc': articleReading }"><details :open="tableOfContents.length < 8"><summary>contents</summary><ol><li v-for="item in tableOfContents" :key="`${item.page}-${item.id}`" :class="`toc-level-${item.level}`"><a :href="pageURL(item.page, item.id)" @click="openHeading(item, $event)">{{ item.text }}</a><small v-if="pagedArticle">{{ item.page }}</small></li></ol></details></aside>
-        <div class="article-reading-main" :class="{ 'article-reader-main': articleReading }">
-          <article class="reading-copy" :class="{ 'article-reader-copy': articleReading }">
-            <button v-if="coverItem && !coverReferencedInline" class="thumbnail-button" :class="articleReading ? 'article-reader-cover-button' : 'cover-float'" type="button" @click="openCover">
+      <div v-else-if="!photographicReading" class="article-reading-layout" :class="{ 'without-toc': !textualReading || !tableOfContents.length, 'article-reading-layout--reader': readerReading }">
+        <aside v-if="textualReading && tableOfContents.length" class="article-toc" :class="{ 'article-reader-toc': readerReading }"><details :open="tableOfContents.length < 8"><summary>contents</summary><ol><li v-for="item in tableOfContents" :key="`${item.page}-${item.id}`" :class="`toc-level-${item.level}`"><a :href="pageURL(item.page, item.id)" @click="openHeading(item, $event)">{{ item.text }}</a><small v-if="pagedArticle">{{ item.page }}</small></li></ol></details></aside>
+        <div class="article-reading-main" :class="{ 'article-reader-main': readerReading }">
+          <article class="reading-copy" :class="{ 'article-reader-copy': readerReading, 'standard-document-copy': standardDocumentReading }">
+            <button v-if="coverItem && !coverReferencedInline" class="thumbnail-button" :class="readerReading ? 'article-reader-cover-button' : 'cover-float'" type="button" @click="openCover">
               <img :src="imageURL(coverItem)" :srcset="coverItem.srcset || undefined" :alt="coverItem.alt_text || coverItem.title || project.title" :style="focalStyle(coverItem)"><span v-if="coverItem.animated" class="animated-media-badge">animated</span>
             </button>
-            <div class="markdown-body" v-html="renderMarkdown(renderedText, { images })"></div>
+            <div class="markdown-body" @click="handleArticleMediaClick" v-html="renderMarkdown(renderedText, { images })"></div>
           </article>
           <nav v-if="pagedArticle" class="article-pagination" aria-label="Article pages"><button type="button" :disabled="currentPage <= 1" @click="goToPage(currentPage - 1)">← previous page</button><span>{{ currentPage }} / {{ articlePages.length }}</span><button type="button" :disabled="currentPage >= articlePages.length" @click="goToPage(currentPage + 1)">next page →</button></nav>
         </div>
       </div>
 
-      <section v-if="project.type === 'Collection' && imageCount && collectionView === 'Slideshow'" class="slideshow" aria-label="Photo collection">
+      <article v-if="photographicReading && project.text?.trim()" class="photographic-intro">
+        <div class="markdown-body" v-html="renderMarkdown(project.text, { images })"></div>
+      </article>
+
+      <nav v-if="photographicReading && imageCount && photographicNavigationViews.length > 1" class="photographic-view-switcher" aria-label="Photographic views">
+        <a v-for="view in photographicNavigationViews" :key="view" :href="photographicViewURL(view)" :class="{ active: photographicView === view }" @click.prevent="setPhotographicView(view)">{{ photographicViewLabel(view) }}</a>
+      </nav>
+
+      <section v-if="photographicReading && imageCount && photographicView === 'slideshow'" class="slideshow photographic-slideshow" aria-label="Photographic slideshow">
         <div class="slideshow-stage">
-          <button type="button" aria-label="Previous image" @click="prev">‹</button>
+          <button type="button" aria-label="Previous image" @click="prev">←</button>
           <button type="button" class="slideshow-image-button" @click="openAt(slide)">
             <img :src="imageURL(images[slide])" :srcset="images[slide].srcset || undefined" :alt="imageAlt(images[slide], slide)">
           </button>
-          <button type="button" aria-label="Next image" @click="next">›</button>
+          <button type="button" aria-label="Next image" @click="next">→</button>
         </div>
-        <p class="slide-counter">{{ slide + 1 }} / {{ imageCount }}</p>
-        <div class="filmstrip" tabindex="0" aria-label="Collection thumbnails">
-          <button v-for="(image, index) in images" :key="image.id || `${image.url}-${index}`" type="button" :class="{ active: slide === index }" @click="slide = index">
+        <div class="photographic-slideshow-meta"><span>{{ slide + 1 }} / {{ imageCount }}</span><strong v-if="images[slide].title"><u>{{ images[slide].title }}</u></strong><i v-if="images[slide].date">{{ images[slide].date }}</i><div v-if="activeComposition?.note" class="markdown-body photographic-composition-note" v-html="renderMarkdown(activeComposition.note)"></div></div>
+        <div ref="filmstripRef" class="filmstrip" tabindex="0" aria-label="Photograph thumbnails">
+          <button v-for="(image, index) in images" :key="image.id || `${image.url}-${index}`" type="button" :class="{ active: slide === index }" :data-active="slide === index ? 'true' : 'false'" @click="slide = index">
             <img :src="imageURL(image, true)" :alt="`Select image ${index + 1}`" :style="focalStyle(image)">
           </button>
         </div>
       </section>
 
-      <section v-else-if="project.type === 'Collection' && imageCount && collectionView === 'Vertical'" class="collection-vertical">
-        <figure v-for="(image, index) in images" :id="`image-${image.id}`" :key="image.id || `${image.url}-${index}`">
-          <button type="button" class="thumbnail-button" @click="openAt(index)"><img :src="imageURL(image)" :srcset="image.srcset || undefined" :alt="imageAlt(image, index)"><span v-if="image.animated" class="animated-media-badge">animated</span></button>
-          <figcaption v-if="image.title || image.date || image.description"><strong v-if="image.title">{{ image.title }}</strong><i v-if="image.date">{{ image.date }}</i><p v-if="image.description">{{ image.description }}</p></figcaption>
-        </figure>
+      <section v-else-if="photographicReading && imageCount && photographicView === 'vertical'" class="collection-vertical photographic-vertical photographic-composed-reading">
+        <article v-for="composition in photographicCompositions" :key="composition.key" class="photographic-composition" :class="`count-${Math.min(composition.images.length, 4)}`">
+          <div class="photographic-composition-stage">
+            <figure v-for="entry in composition.images" :id="`image-${entry.image.id}`" :key="entry.image.id || `${entry.image.url}-${entry.index}`" :class="`width-${entry.image.display_width || 'large'}`">
+              <button type="button" class="thumbnail-button" @click="openAt(entry.index)"><img :src="imageURL(entry.image)" :srcset="entry.image.srcset || undefined" :alt="imageAlt(entry.image, entry.index)"><span v-if="entry.image.animated" class="animated-media-badge">animated</span></button>
+              <figcaption v-if="entry.image.title || entry.image.date || entry.image.description"><strong v-if="entry.image.title"><u>{{ entry.image.title }}</u></strong><i v-if="entry.image.date">{{ entry.image.date }}</i><p v-if="entry.image.description">{{ entry.image.description }}</p></figcaption>
+            </figure>
+          </div>
+          <div v-if="composition.note" class="markdown-body photographic-composition-note" v-html="renderMarkdown(composition.note)"></div>
+        </article>
       </section>
 
-      <section v-else-if="project.type === 'Collection' && imageCount && collectionView === 'Grid'" class="collection-grid">
+      <section v-else-if="photographicReading && imageCount && photographicView === 'grid'" class="collection-grid photographic-grid" :style="{ '--photographic-grid-columns': project.photographic_grid_columns || 2 }">
         <button v-for="(image, index) in images" :id="`image-${image.id}`" :key="image.id || `${image.url}-${index}`" type="button" class="thumbnail-button" @click="openAt(index)">
-          <img :src="imageURL(image, true)" :alt="imageAlt(image, index)" :style="focalStyle(image)"><span v-if="image.animated" class="animated-media-badge">GIF</span><span v-if="image.title">{{ image.title }}</span>
+          <img :src="imageURL(image, true)" :alt="imageAlt(image, index)"><span v-if="image.animated" class="animated-media-badge">animated</span><span v-if="image.title"><u>{{ image.title }}</u></span>
         </button>
       </section>
 
-      <section v-else-if="project.type === 'Collection' && imageCount && collectionView === 'ContactSheet'" class="collection-contact-sheet">
-        <button v-for="(image, index) in images" :id="`image-${image.id}`" :key="image.id || `${image.url}-${index}`" type="button" @click="openAt(index)">
-          <img :src="imageURL(image, true)" :alt="imageAlt(image, index)" :style="focalStyle(image)"><span v-if="image.animated" class="animated-media-badge">GIF</span><small>{{ String(index + 1).padStart(2, '0') }}<template v-if="image.title"> · {{ image.title }}</template></small>
-        </button>
+      <section v-else-if="photographicReading && imageCount && photographicView === 'field'" class="photographic-field photographic-field--composed" aria-label="Photographic field">
+        <article v-for="composition in photographicCompositions" :key="composition.key" class="photographic-field-composition" :class="`count-${Math.min(composition.images.length, 4)}`">
+          <div class="photographic-field-composition-stage">
+            <figure v-for="entry in composition.images" :id="`image-${entry.image.id}`" :key="entry.image.id || `${entry.image.url}-${entry.index}`" class="photographic-field-item" :class="`width-${entry.image.display_width || 'large'}`">
+              <button type="button" class="thumbnail-button" @click="openAt(entry.index)"><img :src="imageURL(entry.image)" :srcset="entry.image.srcset || undefined" :alt="imageAlt(entry.image, entry.index)"></button>
+              <figcaption v-if="entry.image.title || entry.image.date"><strong v-if="entry.image.title"><u>{{ entry.image.title }}</u></strong><i v-if="entry.image.date">{{ entry.image.date }}</i></figcaption>
+            </figure>
+          </div>
+          <div v-if="composition.note" class="markdown-body photographic-composition-note" v-html="renderMarkdown(composition.note)"></div>
+        </article>
       </section>
 
-      <section v-else-if="project.type === 'Collection' && imageCount" class="collection-interspersed">
-        <figure v-for="(image, index) in images" :id="`image-${image.id}`" :key="image.id || `${image.url}-${index}`" :class="{ reverse: index % 2 }">
-          <button type="button" class="thumbnail-button" @click="openAt(index)"><img :src="imageURL(image)" :srcset="image.srcset || undefined" :alt="imageAlt(image, index)"><span v-if="image.animated" class="animated-media-badge">animated</span></button>
-          <figcaption><strong v-if="image.title">{{ image.title }}</strong><i v-if="image.date">{{ image.date }}</i><p v-if="image.description">{{ image.description }}</p></figcaption>
-        </figure>
+      <section v-else-if="photographicReading && imageCount && photographicView === 'contact_sheet'" class="collection-contact-sheet photographic-contact-sheet">
+        <button v-for="(image, index) in images" :id="`image-${image.id}`" :key="image.id || `${image.url}-${index}`" type="button" @click="openSlideshowAt(index)">
+          <img :src="imageURL(image, true)" :alt="imageAlt(image, index)"><span v-if="image.animated" class="animated-media-badge">animated</span><small>{{ String(index + 1).padStart(2, '0') }}<template v-if="image.title"> · <u>{{ image.title }}</u></template></small>
+        </button>
       </section>
 
       <ProjectAssets v-if="project.type !== 'Artifact'" :assets="projectAssets" :review="reviewQuery" />
       <p v-if="session.authenticated && project.working_changes" class="working-copy-notice">A published revision remains live; this page shows the working copy.</p>
-      <p v-if="session.authenticated && project.type === 'Collection' && project.images?.length" class="project-contact-sheet">contact sheet / <button type="button" class="link-button" @click="contactSheetWorkstationOpen = true">workstation</button></p>
+      <p v-if="session.authenticated && photographicReading && project.images?.length" class="project-contact-sheet">contact sheet / <button type="button" class="link-button" @click="contactSheetWorkstationOpen = true">workstation</button></p>
       <nav v-if="previous || nextProject" class="project-sequence" aria-label="Project sequence">
         <a v-if="previous" :href="previous.link_url" @click="routeClick($event, previous.link_url)">← {{ previous.title }}</a><span v-else></span>
         <a v-if="nextProject" :href="nextProject.link_url" @click="routeClick($event, nextProject.link_url)">{{ nextProject.title }} →</a>
@@ -373,6 +492,6 @@ onBeforeUnmount(() => {
       <p v-if="error && error !== 'not found'">{{ error }}</p><a class="primary-button" :href="resourceBase" @click="routeClick($event, resourceBase)">browse {{ articleRoute ? 'articles' : 'projects' }}</a>
     </section>
     <AssetViewer :asset="assetViewer" :review="reviewQuery" @close="assetViewer = null" />
-    <ContactSheetWorkstation v-if="contactSheetWorkstationOpen && project && project.type === 'Collection'" :project-slug="slug" :project-title="project.title" @close="contactSheetWorkstationOpen = false" />
+    <ContactSheetWorkstation v-if="contactSheetWorkstationOpen && project && photographicReading" :project-slug="slug" :project-title="project.title" @close="contactSheetWorkstationOpen = false" />
   </section>
 </template>

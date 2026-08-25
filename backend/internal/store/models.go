@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -100,97 +99,96 @@ type PublicProjectImage struct {
 }
 
 type Project struct {
-	ID                    int64               `json:"id"`
-	ResourceName          string              `json:"resource_name,omitempty"`
-	Slug                  string              `json:"slug,omitempty"`
-	SlugHistory           []string            `json:"slug_history,omitempty"`
-	Title                 string              `json:"title"`
-	DateYear              string              `json:"date_year"`
-	Description           string              `json:"description"`
-	Text                  string              `json:"text"`
-	Type                  string              `json:"type,omitempty"`
-	Status                string              `json:"status,omitempty"`
-	PublishAt             time.Time           `json:"publish_at,omitempty"`
-	SortOrder             int                 `json:"sort_order,omitempty"`
-	Group                 string              `json:"group,omitempty"`
-	CollectionView        string              `json:"collection_view,omitempty"`
-	ReadingMode           string              `json:"reading_mode,omitempty"`
-	ArtifactLayout        string              `json:"artifact_layout,omitempty"`
-	ArtifactSubtype       string              `json:"artifact_subtype,omitempty"`
-	ApplicationID         string              `json:"application_id,omitempty"`
-	ApplicationURL        string              `json:"application_url,omitempty"`
-	ApplicationStatus     string              `json:"application_status,omitempty"`
-	HideArtifactImageInfo bool                `json:"hide_artifact_image_info,omitempty"`
-	HideBacklinks         bool                `json:"hide_backlinks,omitempty"`
-	ParentProjectID       int64               `json:"parent_project_id,omitempty"`
-	PreviousProjectID     int64               `json:"previous_project_id,omitempty"`
-	NextProjectID         int64               `json:"next_project_id,omitempty"`
-	RelatedProjectIDs     []int64             `json:"related_project_ids,omitempty"`
-	Images                []ProjectImage      `json:"images,omitempty"`
-	Assets                []ProjectAsset      `json:"assets,omitempty"`
-	PublishedVersion      *ProjectPublication `json:"published_version,omitempty"`
-	WorkingCopy           bool                `json:"working_copy,omitempty"`
-	ThumbnailPath         string              `json:"thumbnail_path,omitempty"`
-	ThumbnailImageID      string              `json:"thumbnail_image_id,omitempty"`
-	PasswordHash          string              `json:"password_hash,omitempty"`
-	PasswordHint          string              `json:"password_hint,omitempty"`
-	ImagePath             string              `json:"image_path,omitempty"`  // legacy compatibility
-	ImagePaths            []string            `json:"image_paths,omitempty"` // legacy compatibility
-	CreatedAt             time.Time           `json:"created_at"`
-	UpdatedAt             time.Time           `json:"updated_at"`
+	ID                      int64               `json:"id"`
+	ResourceID              string              `json:"resource_id,omitempty"`
+	ResourceName            string              `json:"resource_name,omitempty"`
+	Slug                    string              `json:"slug,omitempty"`
+	SlugHistory             []string            `json:"slug_history,omitempty"`
+	Title                   string              `json:"title"`
+	DateYear                string              `json:"date_year"`
+	Description             string              `json:"description"`
+	Text                    string              `json:"text"`
+	Type                    string              `json:"type,omitempty"`
+	Publication             PublicationState    `json:"publication,omitempty"`
+	SortOrder               int                 `json:"sort_order,omitempty"`
+	PresentationProfile     string              `json:"presentation_profile,omitempty"`
+	AlternatePresentations  []string            `json:"alternate_presentations,omitempty"`
+	PhotographicGridColumns int                 `json:"photographic_grid_columns,omitempty"`
+	ReadingMode             string              `json:"reading_mode,omitempty"`
+	ArtifactLayout          string              `json:"artifact_layout,omitempty"`
+	ArtifactSubtype         string              `json:"artifact_subtype,omitempty"`
+	ApplicationID           string              `json:"application_id,omitempty"`
+	ApplicationURL          string              `json:"application_url,omitempty"`
+	ApplicationStatus       string              `json:"application_status,omitempty"`
+	HideArtifactImageInfo   bool                `json:"hide_artifact_image_info,omitempty"`
+	HideBacklinks           bool                `json:"hide_backlinks,omitempty"`
+	Discovery               DiscoveryMetadata   `json:"discovery,omitempty"`
+	ParentProjectID         int64               `json:"parent_project_id,omitempty"`
+	PreviousProjectID       int64               `json:"previous_project_id,omitempty"`
+	NextProjectID           int64               `json:"next_project_id,omitempty"`
+	RelatedProjectIDs       []int64             `json:"related_project_ids,omitempty"`
+	Images                  []ProjectImage      `json:"images,omitempty"`
+	Assets                  []ProjectAsset      `json:"assets,omitempty"`
+	PublishedVersion        *ProjectPublication `json:"published_version,omitempty"`
+	WorkingCopy             bool                `json:"working_copy,omitempty"`
+	ThumbnailPath           string              `json:"thumbnail_path,omitempty"`
+	ThumbnailImageID        string              `json:"thumbnail_image_id,omitempty"`
+	PasswordHash            string              `json:"password_hash,omitempty"`
+	PasswordHint            string              `json:"password_hint,omitempty"`
+	CreatedAt               time.Time           `json:"created_at"`
+	UpdatedAt               time.Time           `json:"updated_at"`
 }
 
 type PublicProject struct {
-	ID                    int64                `json:"id"`
-	ResourceName          string               `json:"resource_name"`
-	Slug                  string               `json:"slug,omitempty"`
-	SlugHistory           []string             `json:"slug_history,omitempty"`
-	Title                 string               `json:"title"`
-	DateYear              string               `json:"date_year"`
-	Description           string               `json:"description"`
-	Text                  string               `json:"text"`
-	Type                  string               `json:"type"`
-	Status                string               `json:"status"`
-	PublishAt             time.Time            `json:"publish_at,omitempty"`
-	SortOrder             int                  `json:"sort_order,omitempty"`
-	Group                 string               `json:"group,omitempty"`
-	CollectionView        string               `json:"collection_view"`
-	ReadingMode           string               `json:"reading_mode"`
-	ArtifactLayout        string               `json:"artifact_layout"`
-	ArtifactSubtype       string               `json:"artifact_subtype"`
-	ApplicationID         string               `json:"application_id,omitempty"`
-	ApplicationURL        string               `json:"application_url,omitempty"`
-	ApplicationStatus     string               `json:"application_status,omitempty"`
-	ShowArtifactImageInfo bool                 `json:"show_artifact_image_info"`
-	ShowBacklinks         bool                 `json:"show_backlinks"`
-	ParentProjectID       int64                `json:"parent_project_id,omitempty"`
-	PreviousProjectID     int64                `json:"previous_project_id,omitempty"`
-	NextProjectID         int64                `json:"next_project_id,omitempty"`
-	RelatedProjectIDs     []int64              `json:"related_project_ids,omitempty"`
-	URLHistory            []string             `json:"url_history,omitempty"`
-	PasswordProtected     bool                 `json:"password_protected,omitempty"`
-	PasswordHint          string               `json:"password_hint,omitempty"`
-	LinkURL               string               `json:"link_url"`
-	EditURL               string               `json:"edit_url"`
-	ImageURL              string               `json:"image_url"`
-	ThumbnailURL          string               `json:"thumbnail_url"`
-	ThumbnailImage        *PublicProjectImage  `json:"thumbnail_image,omitempty"`
-	ImageURLs             []string             `json:"image_urls"`
-	Images                []PublicProjectImage `json:"images"`
-	Assets                []PublicProjectAsset `json:"assets,omitempty"`
-	WorkingChanges        bool                 `json:"working_changes,omitempty"`
-	CreatedAt             time.Time            `json:"created_at"`
-	UpdatedAt             time.Time            `json:"updated_at"`
+	ID                      int64                `json:"id"`
+	ResourceID              string               `json:"resource_id"`
+	ResourceName            string               `json:"resource_name"`
+	Slug                    string               `json:"slug,omitempty"`
+	SlugHistory             []string             `json:"slug_history,omitempty"`
+	Title                   string               `json:"title"`
+	DateYear                string               `json:"date_year"`
+	Description             string               `json:"description"`
+	Text                    string               `json:"text"`
+	Type                    string               `json:"type"`
+	Publication             PublicationState     `json:"publication"`
+	SortOrder               int                  `json:"sort_order,omitempty"`
+	PresentationProfile     string               `json:"presentation_profile"`
+	AlternatePresentations  []string             `json:"alternate_presentations,omitempty"`
+	PhotographicGridColumns int                  `json:"photographic_grid_columns,omitempty"`
+	ReadingMode             string               `json:"reading_mode"`
+	ArtifactLayout          string               `json:"artifact_layout"`
+	ArtifactSubtype         string               `json:"artifact_subtype"`
+	ApplicationID           string               `json:"application_id,omitempty"`
+	ApplicationURL          string               `json:"application_url,omitempty"`
+	ApplicationStatus       string               `json:"application_status,omitempty"`
+	ShowArtifactImageInfo   bool                 `json:"show_artifact_image_info"`
+	ShowBacklinks           bool                 `json:"show_backlinks"`
+	Discovery               DiscoveryMetadata    `json:"discovery,omitempty"`
+	ParentProjectID         int64                `json:"parent_project_id,omitempty"`
+	PreviousProjectID       int64                `json:"previous_project_id,omitempty"`
+	NextProjectID           int64                `json:"next_project_id,omitempty"`
+	RelatedProjectIDs       []int64              `json:"related_project_ids,omitempty"`
+	URLHistory              []string             `json:"url_history,omitempty"`
+	PasswordProtected       bool                 `json:"password_protected,omitempty"`
+	PasswordHint            string               `json:"password_hint,omitempty"`
+	LinkURL                 string               `json:"link_url"`
+	EditURL                 string               `json:"edit_url"`
+	ImageURL                string               `json:"image_url"`
+	ThumbnailURL            string               `json:"thumbnail_url"`
+	ThumbnailImage          *PublicProjectImage  `json:"thumbnail_image,omitempty"`
+	ImageURLs               []string             `json:"image_urls"`
+	Images                  []PublicProjectImage `json:"images"`
+	Assets                  []PublicProjectAsset `json:"assets,omitempty"`
+	WorkingChanges          bool                 `json:"working_changes,omitempty"`
+	CreatedAt               time.Time            `json:"created_at"`
+	UpdatedAt               time.Time            `json:"updated_at"`
 }
 
 func (p Project) ResourceKey() string {
 	if strings.TrimSpace(p.Slug) != "" {
 		return p.Slug
 	}
-	if strings.TrimSpace(p.ResourceName) != "" {
-		return p.ResourceName
-	}
-	return strconv.FormatInt(p.ID, 10)
+	return strings.TrimSpace(p.ResourceName)
 }
 
 func (p Project) AllImagePaths() []string {
@@ -347,10 +345,10 @@ func (p Project) Public() PublicProject {
 		assets = append(assets, asset.Public(p.ResourceKey()))
 	}
 	return PublicProject{
-		ID: p.ID, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title,
+		ID: p.ID, ResourceID: p.ResourceID, ResourceName: p.ResourceName, Slug: p.Slug, SlugHistory: append([]string(nil), p.SlugHistory...), Title: p.Title,
 		DateYear: p.DateYear, Description: p.Description, Text: p.Text,
-		Type: p.Type, Status: p.Status, PublishAt: p.PublishAt, SortOrder: p.SortOrder, Group: p.Group,
-		CollectionView: p.CollectionView, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, ApplicationID: p.ApplicationID, ApplicationURL: p.ApplicationURL, ApplicationStatus: p.ApplicationStatus, ShowArtifactImageInfo: !p.HideArtifactImageInfo, ShowBacklinks: !p.HideBacklinks, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID,
+		Type: p.Type, Publication: p.Publication, SortOrder: p.SortOrder,
+		PresentationProfile: p.PresentationProfile, AlternatePresentations: append([]string(nil), p.AlternatePresentations...), PhotographicGridColumns: p.PhotographicGridColumns, ReadingMode: p.ReadingMode, ArtifactLayout: p.ArtifactLayout, ArtifactSubtype: p.ArtifactSubtype, ApplicationID: p.ApplicationID, ApplicationURL: p.ApplicationURL, ApplicationStatus: p.ApplicationStatus, ShowArtifactImageInfo: !p.HideArtifactImageInfo, ShowBacklinks: !p.HideBacklinks, Discovery: p.Discovery, ParentProjectID: p.ParentProjectID, PreviousProjectID: p.PreviousProjectID,
 		NextProjectID: p.NextProjectID, RelatedProjectIDs: append([]int64(nil), p.RelatedProjectIDs...),
 		URLHistory: append([]string(nil), p.SlugHistory...), PasswordProtected: strings.TrimSpace(p.PasswordHash) != "",
 		PasswordHint: p.PasswordHint,
@@ -381,18 +379,49 @@ func (p *Project) normalize() bool {
 		p.Type = ProjectTypeArticle
 		changed = true
 	}
-	if canonical, ok := CanonicalProjectStatus(p.Status); ok {
-		if p.Status != canonical {
-			p.Status = canonical
+	if !publicationStatePresent(p.Publication) && p.WorkingCopy && p.PublishedVersion != nil && publicationStatePresent(p.PublishedVersion.Publication) {
+		p.Publication = normalizePublicationState(p.PublishedVersion.Publication)
+		changed = true
+	} else if !publicationStatePresent(p.Publication) {
+		p.Publication = PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}
+		changed = true
+	} else {
+		normalized := normalizePublicationState(p.Publication)
+		if !reflect.DeepEqual(normalized, p.Publication) {
+			p.Publication = normalized
+			changed = true
+		}
+	}
+	if canonical, ok := CanonicalPresentationProfile(p.PresentationProfile); ok && PresentationProfileAllowed(p.Type, canonical) {
+		if p.PresentationProfile != canonical {
+			p.PresentationProfile = canonical
 			changed = true
 		}
 	} else {
-		p.Status = ProjectStatusPublished
+		p.PresentationProfile = defaultPresentationProfile(*p)
 		changed = true
 	}
-	validView := p.CollectionView == CollectionViewSlideshow || p.CollectionView == CollectionViewVertical || p.CollectionView == CollectionViewGrid || p.CollectionView == CollectionViewContactSheet || p.CollectionView == CollectionViewInterspersed
-	if !validView {
-		p.CollectionView = CollectionViewSlideshow
+	alternates := make([]string, 0, len(p.AlternatePresentations))
+	seenPresentations := map[string]struct{}{p.PresentationProfile: {}}
+	for _, value := range p.AlternatePresentations {
+		canonical, ok := CanonicalPresentationProfile(value)
+		if !ok || !PresentationProfileAllowed(p.Type, canonical) {
+			changed = true
+			continue
+		}
+		if _, duplicate := seenPresentations[canonical]; duplicate {
+			changed = true
+			continue
+		}
+		seenPresentations[canonical] = struct{}{}
+		alternates = append(alternates, canonical)
+	}
+	if !reflect.DeepEqual(alternates, p.AlternatePresentations) {
+		p.AlternatePresentations = alternates
+		changed = true
+	}
+	if p.Type == ProjectTypePhotographic && (p.PhotographicGridColumns < 2 || p.PhotographicGridColumns > 4) {
+		p.PhotographicGridColumns = 2
 		changed = true
 	}
 	if p.ReadingMode != ReadingModePaged && p.ReadingMode != ReadingModeContinuous {
@@ -418,7 +447,6 @@ func (p *Project) normalize() bool {
 		p.Title = "untitled"
 		changed = true
 	}
-	p.Group = strings.TrimSpace(p.Group)
 	p.ApplicationID = strings.TrimSpace(p.ApplicationID)
 	p.ApplicationURL = strings.TrimSpace(p.ApplicationURL)
 	p.ApplicationStatus = strings.ToLower(strings.TrimSpace(p.ApplicationStatus))
@@ -438,9 +466,22 @@ func (p *Project) normalize() bool {
 		p.ApplicationStatus = ""
 		changed = true
 	}
+	availability := ""
+	if p.Type == ProjectTypeApplication {
+		switch p.ApplicationStatus {
+		case ApplicationStatusOnline, ApplicationStatusStarting:
+			availability = AvailabilityOnline
+		default:
+			availability = AvailabilityOffline
+		}
+	}
+	if p.Publication.Availability != availability {
+		p.Publication.Availability = availability
+		changed = true
+	}
 
-	seenIDs := make(map[string]struct{}, len(p.Images)+len(p.ImagePaths)+1)
-	images := make([]ProjectImage, 0, len(p.Images)+len(p.ImagePaths)+1)
+	seenIDs := make(map[string]struct{}, len(p.Images)+1)
+	images := make([]ProjectImage, 0, len(p.Images)+1)
 	appendImage := func(image ProjectImage) {
 		image.Path = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(image.Path), "/"))
 		image.Title = strings.TrimSpace(image.Title)
@@ -494,31 +535,13 @@ func (p *Project) normalize() bool {
 	for _, image := range p.Images {
 		appendImage(image)
 	}
-	if len(p.Images) == 0 {
-		appendImage(ProjectImage{Path: p.ImagePath})
-		for _, imagePath := range p.ImagePaths {
-			appendImage(ProjectImage{Path: imagePath})
-		}
-	}
 	if !equalProjectImages(images, p.Images) {
 		p.Images = images
 		changed = true
 	}
-	paths := make([]string, 0, len(images))
-	for _, image := range images {
-		paths = append(paths, image.Path)
-	}
-	if !equalStrings(paths, p.ImagePaths) {
-		p.ImagePaths = paths
-		changed = true
-	}
 	first := ""
-	if len(paths) > 0 {
-		first = paths[0]
-	}
-	if p.ImagePath != first {
-		p.ImagePath = first
-		changed = true
+	if len(images) > 0 {
+		first = images[0].Path
 	}
 	p.ThumbnailPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(p.ThumbnailPath), "/"))
 	if p.ThumbnailPath == "" && first != "" {
@@ -678,11 +701,13 @@ func NormalizeAboutImageDisplaySize(value string) string {
 
 type AboutPage struct {
 	Text                  string             `json:"text"`
+	Visibility            string             `json:"visibility,omitempty"`
 	ImagePath             string             `json:"image_path,omitempty"`
 	ImageMetadata         AboutImageMetadata `json:"image_metadata,omitempty"`
 	ImageDisplaySize      string             `json:"image_display_size,omitempty"`
 	ContactLinks          []ContactLink      `json:"contact_links,omitempty"`
 	DraftText             string             `json:"draft_text,omitempty"`
+	DraftVisibility       string             `json:"draft_visibility,omitempty"`
 	DraftImagePath        string             `json:"draft_image_path,omitempty"`
 	DraftImageMetadata    AboutImageMetadata `json:"draft_image_metadata,omitempty"`
 	DraftImageDisplaySize string             `json:"draft_image_display_size,omitempty"`
@@ -693,12 +718,17 @@ type AboutPage struct {
 
 type PublicAboutPage struct {
 	Text             string              `json:"text"`
+	Visibility       string              `json:"visibility"`
 	ImageURL         string              `json:"image_url,omitempty"`
 	Image            *PublicProjectImage `json:"image,omitempty"`
 	ImageDisplaySize string              `json:"image_display_size"`
 	ContactLinks     []ContactLink       `json:"contact_links,omitempty"`
 	PublishedAt      time.Time           `json:"published_at,omitempty"`
 	UpdatedAt        time.Time           `json:"updated_at,omitempty"`
+}
+
+func NormalizeAboutVisibility(value string) string {
+	return normalizeVisibility(value)
 }
 
 func (a AboutPage) Public() PublicAboutPage {
@@ -723,7 +753,7 @@ func (a AboutPage) Public() PublicAboutPage {
 		}
 	}
 	return PublicAboutPage{
-		Text: a.Text, ImageURL: imageURL, Image: image, ImageDisplaySize: NormalizeAboutImageDisplaySize(a.ImageDisplaySize),
+		Text: a.Text, Visibility: NormalizeAboutVisibility(a.Visibility), ImageURL: imageURL, Image: image, ImageDisplaySize: NormalizeAboutImageDisplaySize(a.ImageDisplaySize),
 		ContactLinks: append([]ContactLink(nil), a.ContactLinks...), PublishedAt: a.PublishedAt, UpdatedAt: a.UpdatedAt,
 	}
 }

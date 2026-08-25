@@ -16,7 +16,7 @@ func (s *Store) CreateInitialUser(username, passwordHash, recoveryHash string) (
 	u := User{ID: s.database.NextUserID, Username: username, PasswordHash: passwordHash, RecoveryKeyHash: recoveryHash, SessionVersion: 1, CreatedAt: now, UpdatedAt: now}
 	s.database.NextUserID++
 	s.database.Users = append(s.database.Users, u)
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistUserLocked(u.ID); err != nil {
 		return User{}, err
 	}
 	return u, nil
@@ -34,7 +34,7 @@ func (s *Store) CreateUser(username, passwordHash, recoveryHash string) (User, e
 	u := User{ID: s.database.NextUserID, Username: username, PasswordHash: passwordHash, RecoveryKeyHash: recoveryHash, SessionVersion: 1, CreatedAt: now, UpdatedAt: now}
 	s.database.NextUserID++
 	s.database.Users = append(s.database.Users, u)
-	if err := s.saveLocked(); err != nil {
+	if err := s.persistUserLocked(u.ID); err != nil {
 		return User{}, err
 	}
 	return u, nil
@@ -73,7 +73,7 @@ func (s *Store) UpdateUsername(id int64, username string) (User, error) {
 		if s.database.Users[i].ID == id {
 			s.database.Users[i].Username = username
 			s.database.Users[i].UpdatedAt = time.Now().UTC()
-			if err := s.saveLocked(); err != nil {
+			if err := s.persistUserLocked(id); err != nil {
 				return User{}, err
 			}
 			return s.database.Users[i], nil
@@ -101,7 +101,7 @@ func (s *Store) UpdateAvatarPath(id int64, avatarPath string) (User, error) {
 		}
 		s.database.Users[i].AvatarPath = avatarPath
 		s.database.Users[i].UpdatedAt = time.Now().UTC()
-		if err := s.saveLocked(); err != nil {
+		if err := s.persistUserLocked(id); err != nil {
 			return User{}, err
 		}
 		return s.database.Users[i], nil
@@ -125,7 +125,7 @@ func (s *Store) UpdatePasswordRecovery(id int64, passwordHash, recoveryHash stri
 				u.SessionVersion++
 			}
 			u.UpdatedAt = time.Now().UTC()
-			if err := s.saveLocked(); err != nil {
+			if err := s.persistUserLocked(id); err != nil {
 				return User{}, err
 			}
 			return *u, nil
@@ -140,7 +140,7 @@ func (s *Store) DeleteUser(id int64) error {
 	for i, u := range s.database.Users {
 		if u.ID == id {
 			s.database.Users = append(s.database.Users[:i], s.database.Users[i+1:]...)
-			return s.saveLocked()
+			return s.persistUserLocked(id)
 		}
 	}
 	return ErrNotFound

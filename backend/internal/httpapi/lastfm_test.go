@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,10 @@ func TestLastFMListeningWorkspaceAndPublicSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	owner, err := st.CreateInitialUser("archive", "test-only-password-hash", "test-only-recovery-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
 	app := httptest.NewServer(New(Config{
 		SetupToken: "invite", DataDir: dataDir,
 		Logger:       slog.New(slog.NewTextHandler(os.Stderr, nil)),
@@ -59,11 +64,19 @@ func TestLastFMListeningWorkspaceAndPublicSnapshot(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	client := app.Client()
 	client.Jar = jar
+	appURL, err := url.Parse(app.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	if err := sessions.SetVersionedSession(recorder, owner.ID, owner.SessionVersion); err != nil {
+		t.Fatal(err)
+	}
+	jar.SetCookies(appURL, recorder.Result().Cookies())
 	if _, err := client.Get(app.URL + "/api/session"); err != nil {
 		t.Fatal(err)
 	}
 	csrf := csrfCookie(t, jar, app.URL)
-	registerTestUser(t, app, client, csrf)
 
 	requestJSON := func(method, path string, body any) *http.Response {
 		t.Helper()

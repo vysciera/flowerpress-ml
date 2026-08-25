@@ -313,7 +313,7 @@ func (s *Store) SaveLastFMUsername(username string) (LastFMSettings, error) {
 	s.database.LastFMSettings.Username = u
 	s.database.LastFMSettings.UpdatedAt = time.Now().UTC()
 	s.database.LastFMSettings.LastError = ""
-	e = s.saveLocked()
+	e = s.persistListeningLocked()
 	return s.database.LastFMSettings, e
 }
 func (s *Store) RecordLastFMCheck(checkErr error) error {
@@ -334,7 +334,7 @@ func (s *Store) RecordLastFMDiagnostic(checkErr error, d time.Duration, count in
 		s.database.LastFMSettings.LastSuccessAt = n
 		s.database.LastFMSettings.LastStatusCode = "ok"
 	}
-	return s.saveLocked()
+	return s.persistListeningLocked()
 }
 func (s *Store) PublishListening(track ListeningTrack) (ListeningPublication, error) {
 	track, e := track.normalized()
@@ -356,7 +356,7 @@ func (s *Store) PublishListening(track ListeningTrack) (ListeningPublication, er
 	if len(s.database.ListeningHistory) > maxListeningHistory {
 		s.database.ListeningHistory = s.database.ListeningHistory[:maxListeningHistory]
 	}
-	e = s.saveLocked()
+	e = s.persistListeningLocked()
 	return p, e
 }
 func (s *Store) ReplaceWeeklyShowcase(tracks []ListeningTrack, from, to time.Time) (ListeningState, error) {
@@ -384,7 +384,7 @@ func (s *Store) ReplaceWeeklyShowcase(tracks []ListeningTrack, from, to time.Tim
 	s.database.ListeningPublished = nil
 	s.database.TransmissionMode = "weekly"
 	s.database.ListeningVisible = true
-	if e := s.saveLocked(); e != nil {
+	if e := s.persistListeningLocked(); e != nil {
 		return ListeningState{}, e
 	}
 	return s.listeningStateLocked(), nil
@@ -416,7 +416,7 @@ func (s *Store) SetTransmissionMode(mode string) (ListeningState, error) {
 	}
 	s.database.TransmissionMode = mode
 	s.database.ListeningVisible = mode != "hidden"
-	if e := s.saveLocked(); e != nil {
+	if e := s.persistListeningLocked(); e != nil {
 		return ListeningState{}, e
 	}
 	return s.listeningStateLocked(), nil
@@ -437,7 +437,7 @@ func (s *Store) ClearWeeklyShowcase() error {
 			s.database.ListeningVisible = false
 		}
 	}
-	return s.saveLocked()
+	return s.persistListeningLocked()
 }
 func (s *Store) SetListeningVisibility(v bool) (ListeningState, error) {
 	if !v {
@@ -474,7 +474,7 @@ func (s *Store) ClearPublishedListening() error {
 			s.database.ListeningVisible = false
 		}
 	}
-	return s.saveLocked()
+	return s.persistListeningLocked()
 }
 func (s *Store) SaveScrollLaboratory(l ScrollLaboratorySettings) (ScrollLaboratorySettings, error) {
 	l = normalizeScrollLaboratorySettings(l)
@@ -534,7 +534,7 @@ func (s *Store) SaveScrollLaboratory(l ScrollLaboratorySettings) (ScrollLaborato
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.database.ScrollLaboratory = l
-	if e := s.saveLocked(); e != nil {
+	if e := s.persistListeningLocked(); e != nil {
 		return ScrollLaboratorySettings{}, e
 	}
 	return l, nil
@@ -559,7 +559,7 @@ func (s *Store) AddMOTD(text string) (TransmissionMOTD, error) {
 	m := TransmissionMOTD{ID: id, Text: text, Enabled: true, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	s.database.NextMOTDID = id + 1
 	s.database.TransmissionMOTDs = append(s.database.TransmissionMOTDs, m)
-	e := s.saveLocked()
+	e := s.persistListeningLocked()
 	return m, e
 }
 func (s *Store) UpdateMOTD(id int64, text string, enabled bool) (TransmissionMOTD, error) {
@@ -578,7 +578,7 @@ func (s *Store) UpdateMOTD(id int64, text string, enabled bool) (TransmissionMOT
 				s.database.TransmissionMode = "hidden"
 				s.database.ListeningVisible = false
 			}
-			e := s.saveLocked()
+			e := s.persistListeningLocked()
 			return s.database.TransmissionMOTDs[i], e
 		}
 	}
@@ -604,7 +604,7 @@ func (s *Store) DeleteMOTD(id int64) error {
 		s.database.TransmissionMode = "hidden"
 		s.database.ListeningVisible = false
 	}
-	return s.saveLocked()
+	return s.persistListeningLocked()
 }
 func (s *Store) ClearMOTDs() error {
 	s.mu.Lock()
@@ -614,7 +614,7 @@ func (s *Store) ClearMOTDs() error {
 		s.database.TransmissionMode = "hidden"
 		s.database.ListeningVisible = false
 	}
-	return s.saveLocked()
+	return s.persistListeningLocked()
 }
 func (s *Store) RepublishListening(id int64) (ListeningPublication, error) {
 	s.mu.RLock()
@@ -649,7 +649,7 @@ func (s *Store) DeleteListeningHistory(id int64) error {
 		return ErrNotFound
 	}
 	s.database.ListeningHistory = out
-	return s.saveLocked()
+	return s.persistListeningLocked()
 }
 func (s ListeningState) Summary(api bool) map[string]any {
 	return map[string]any{"source": "last.fm", "api_configured": api, "configured": strings.TrimSpace(s.Settings.Username) != "", "username": s.Settings.Username, "visible": s.Visible, "mode": s.Mode, "published": s.Published, "weekly_count": len(s.Weekly), "motd_count": len(s.MOTDs), "publication_count": len(s.History), "last_checked_at": s.Settings.LastCheckedAt, "last_error": s.Settings.LastError}

@@ -10,7 +10,6 @@ const props = defineProps({
 })
 const emit = defineEmits(['close'])
 
-const LEGACY_PRESET_KEY = 'neworigami-contact-sheet-presets-v1'
 const options = reactive({
   preset: 'sequence', page: 'letter', orientation: 'landscape', columns: 4,
   fit: 'contain', labels: ['number', 'title', 'date'], background: 'white', spacing: 'standard',
@@ -50,12 +49,18 @@ function resetSequence(images = props.projectImages) {
     ...image, included: hasPreferred ? preferred.has(image.id) : true,
   }))
 }
+function contentPhotographImages(contents = []) {
+  return contents.filter((item) => item.kind === 'photograph' && item.media?.url).map((item, index) => ({
+    id: `photograph-${item.membership_id || index + 1}`, url: item.media.url, title: item.title || 'untitled', date: item.date || '',
+  }))
+}
 async function loadSequence() {
   if (props.projectImages.length) { resetSequence(props.projectImages); return }
   loadingImages.value = true
   try {
     const data = await api(`/api/projects/${encodeURIComponent(props.projectSlug)}`)
-    resetSequence(data.project?.images || [])
+    const authored = contentPhotographImages(data.contents || [])
+    resetSequence(authored.length ? authored : (data.project?.images || []))
   } catch (caught) {
     previewError.value = caught instanceof Error ? caught.message : 'collection images unavailable'
   } finally {
@@ -148,15 +153,6 @@ async function loadPresets() {
   try {
     const data = await api('/api/account/contact-sheet-presets')
     savedPresets.value = (data.presets || []).map((preset) => ({ name: preset.name, savedAt: preset.saved_at, options: preset.options || {} }))
-    if (!savedPresets.value.length) {
-      let legacy = []
-      try { legacy = JSON.parse(localStorage.getItem(LEGACY_PRESET_KEY) || '[]') } catch { legacy = [] }
-      if (legacy.length) {
-        savedPresets.value = legacy.slice(0, 12)
-        await persistPresets()
-        localStorage.removeItem(LEGACY_PRESET_KEY)
-      }
-    }
   } catch (caught) {
     presetMessage.value = caught instanceof Error ? caught.message : 'saved presets unavailable'
   }

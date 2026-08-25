@@ -102,7 +102,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', keydown); document
     <section ref="frame" class="lightbox-frame" :class="{ fullscreen: lightbox.fullscreen }">
       <div ref="dialog" class="lightbox-dialog" role="dialog" aria-modal="true" aria-label="Image inspection">
         <button type="button" class="lightbox-close" aria-label="Close image" @click="closeLightbox">X</button>
-        <button v-if="lightbox.items.length > 1" type="button" class="lightbox-arrow lightbox-arrow--left" aria-label="Previous image" @click="changeImage(-1)">‹</button>
+        <button v-if="lightbox.items.length > 1" type="button" class="lightbox-arrow lightbox-arrow--left" aria-label="Previous image" @click="changeImage(-1)">←</button>
         <div class="lightbox-stage" :class="[`mode-${lightbox.mode}`, { dragging }]" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp" @click="stageClick">
           <img :src="current.url" :srcset="current.srcset || undefined" :alt="current.alt || lightbox.alt" :style="imageStyle" draggable="false">
         </div>
@@ -111,7 +111,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', keydown); document
           <i v-if="current.date">{{ current.date }}</i>
           <p v-if="current.description">{{ current.description }}</p>
         </div>
-        <button v-if="lightbox.items.length > 1" type="button" class="lightbox-arrow lightbox-arrow--right" aria-label="Next image" @click="changeImage(1)">›</button>
+        <button v-if="lightbox.items.length > 1" type="button" class="lightbox-arrow lightbox-arrow--right" aria-label="Next image" @click="changeImage(1)">→</button>
         <aside v-if="lightbox.metadataOpen" class="lightbox-metadata-panel">
           <header><strong>{{ current.title || 'untitled' }}</strong><button type="button" aria-label="Close metadata" @click="lightbox.metadataOpen = false">X</button></header>
           <dl>

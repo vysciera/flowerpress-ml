@@ -11,7 +11,7 @@ const error = ref('')
 
 onMounted(async () => {
   try {
-    const data = await api('/api/projects?admin=1&status=Draft&limit=100')
+    const data = await api('/api/projects?admin=1&lifecycle=draft&scheduled=false&limit=100')
     drafts.value = data.projects
   } catch (caught) {
     error.value = caught.message

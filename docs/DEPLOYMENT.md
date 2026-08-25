@@ -14,11 +14,19 @@ Before publishing the first image, generate and commit the frontend lockfile onc
 npm --prefix frontend install --package-lock-only --ignore-scripts --no-audit
 ```
 
-Docker and CI use `npm ci` whenever `frontend/package-lock.json` is present.
+Docker and CI use `npm install --legacy-peer-deps --include=optional`. The committed lockfile came from a macOS install and lacks two optional WASM fallback package records that npm 11's Linux `npm ci` refuses to accept. `npm install` keeps the existing locked graph where possible and repairs those optional records inside the disposable build environment before Vite runs.
 
 ## 2. Microgarden deployment
 
-Configure the image as a single application with:
+Use either a fixed OCI image/digest or a Microgarden container ZIP. To create the ZIP directly from this source tree:
+
+```sh
+make microgarden-zip
+```
+
+Upload `dist/flowerpress-microgarden.zip` as a container release. It contains the `Dockerfile` at archive root and excludes local state/dependencies so the Pi performs a clean Linux/arm64 Docker build.
+
+Configure the application with:
 
 ```text
 port              8080
@@ -45,6 +53,16 @@ SETUP_TOKEN=...
 Microgarden should mount `/app/data` from persistent NVMe-backed storage, keep the application port private, and route the configured public hostname to port 8080. The image contains its own OCI health check and uses `SIGTERM` for graceful shutdown.
 
 See `docs/MICROGARDEN.md` for the complete runtime contract.
+
+### Upgrading a pre-v7 persistent volume
+
+The v7 application will deliberately refuse to start against a pre-cutover database. Before replacing a 6.x container, stop the old application and run the v7 image once with the migration command against the same persistent `/app/data` mount:
+
+```sh
+neworigami migrate /app/data/neworigami.sqlite
+```
+
+If the installation still uses `database.json`, pass that path explicitly instead. The migrator creates `neworigami.sqlite` beside it. Keep the timestamped pre-v7 backup until the new deployment has passed readiness and a restore rehearsal. See `docs/CANONICAL_CUTOVER.md`.
 
 ## 3. Standalone deployment
 
@@ -74,7 +92,6 @@ GET /readyz
 
 `/healthz` is a lightweight process check and includes the application version and commit. `/readyz` checks SQLite and writable storage, and returns `503` while an archive restore is active or graceful shutdown is underway.
 
-The older `/api/healthz` and `/api/readyz` paths remain aliases for compatibility.
 
 ## 5. Backups
 

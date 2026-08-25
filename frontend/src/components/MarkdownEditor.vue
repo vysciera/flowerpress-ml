@@ -3,13 +3,14 @@ import { computed, nextTick, ref } from 'vue'
 import { markdownStats, renderMarkdown } from '../lib/text.js'
 
 const model = defineModel({ type: String, default: '' })
-const emit = defineEmits(['insert-image'])
+const emit = defineEmits(['insert-image', 'insert-spread'])
 const props = defineProps({
   rows: { type: Number, default: 20 },
   ariaLabel: { type: String, default: 'Markdown content' },
   internalLinks: { type: Array, default: () => [] },
   allowPageBreak: { type: Boolean, default: false },
   allowImageInsert: { type: Boolean, default: false },
+  allowSpreadInsert: { type: Boolean, default: false },
 })
 const textarea = ref(null)
 const selectedLink = ref('')
@@ -89,6 +90,7 @@ function onKeydown(event) {
       <button type="button" @click="align('right')">right</button>
       <button v-if="props.allowPageBreak" type="button" @click="insertBlock('::: pagebreak')">page break</button>
       <button v-if="props.allowImageInsert" type="button" @click="emit('insert-image')">insert image</button>
+      <button v-if="props.allowSpreadInsert" type="button" @click="emit('insert-spread')">insert spread</button>
     </div>
     <div v-if="props.internalLinks.length" class="internal-link-inserter">
       <label>internal link
