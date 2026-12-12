@@ -99,9 +99,17 @@ func CheckRecoveryKey(hash, key string) bool {
 }
 
 func normalizeRecovery(key string) string {
-	key = strings.ToUpper(strings.TrimSpace(key))
-	key = strings.TrimPrefix(key, "FP-")
-	return strings.NewReplacer("-", "", " ", "").Replace(key)
+	var b strings.Builder
+	for _, r := range strings.ToUpper(key) {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if len(out) == 18 && strings.HasPrefix(out, "FP") {
+		out = out[2:]
+	}
+	return out
 }
 
 // RandomToken returns n random bytes as URL-safe base64.

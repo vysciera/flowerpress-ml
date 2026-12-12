@@ -1,0 +1,262 @@
+// Command neworigami runs Flowerpress: one process, one owner, everything
+// persistent under DATA_DIR.
+package main
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"neworigami/internal/auth"
+	"neworigami/internal/backup"
+	"neworigami/internal/httpapi"
+	"neworigami/internal/media"
+	"neworigami/internal/store"
+)
+
+var (
+	version = "0.9.0-dev"
+	commit  = "unknown"
+)
+
+//go:embed all:webdist
+var webdist embed.FS
+
+func main() {
+	format := os.Getenv("LOG_FORMAT")
+	var log *slog.Logger
+	if format == "json" {
+		log = slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	} else {
+		log = slog.New(slog.NewTextHandler(os.Stdout, nil))
+	}
+	args := os.Args[1:]
+	cmd := "serve"
+	if len(args) > 0 {
+		cmd = args[0]
+	}
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve(log)
+	case "version":
+		fmt.Printf("neworigami %s (%s)\n", version, commit)
+	case "backup":
+		err = runBackup(args[1:])
+	case "verify-backup":
+		err = runVerify(args[1:])
+	case "restore-backup":
+		err = runRestore(args[1:])
+	default:
+		err = fmt.Errorf("unknown command %q (serve, backup [dir], verify-backup <path>, restore-backup <path>, version)", cmd)
+	}
+	if err != nil {
+		log.Error("stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func env(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func dataDir() string { return env("DATA_DIR", "./data") }
+
+func serve(log *slog.Logger) error {
+	production := env("APP_ENV", "production") == "production"
+	addr := env("HTTP_ADDR", env("ADDR", ":8080"))
+	data := dataDir()
+	baseURL := env("BASE_URL", "")
+	if production && baseURL == "" {
+		return errors.New("BASE_URL is required in production")
+	}
+	if baseURL == "" {
+		baseURL = "http://localhost" + addr
+	}
+	secure := env("COOKIE_SECURE", strconv.FormatBool(production)) == "true"
+	secret := env("SESSION_SECRET", "")
+	if !production && secret == "" {
+		secret = "development-only-session-secret-not-for-production"
+	}
+	lifetime, err := time.ParseDuration(env("SESSION_DURATION", "720h"))
+	if err != nil {
+		return fmt.Errorf("SESSION_DURATION: %w", err)
+	}
+	cookies, err := auth.NewCookies(secret, secure, lifetime)
+	if err != nil {
+		return err
+	}
+	for _, dir := range []string{data, filepath.Join(data, "objects"), filepath.Join(data, "renditions"), filepath.Join(data, "backups")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("DATA_DIR is not writable: %w", err)
+		}
+	}
+	if err := prepareScratch(data); err != nil {
+		return fmt.Errorf("temporary directory: %w", err)
+	}
+	st, err := store.Open(filepath.Join(data, "flowerpress.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	setupToken := env("SETUP_TOKEN", "")
+	if !st.HasOwner() {
+		if production && len(setupToken) < 24 {
+			return errors.New("SETUP_TOKEN must contain at least 24 characters until the first owner account is created")
+		}
+		if !production && env("DEV_SEED_USER", "") == "1" {
+			if err := seedDevOwner(st); err != nil {
+				return err
+			}
+			log.Info("development owner created", "username", "dev", "password", "flowerpress123")
+		}
+	}
+	maxUpload, _ := strconv.ParseInt(env("MAX_UPLOAD_REQUEST_BYTES", strconv.Itoa(500<<20)), 10, 64)
+	tools := media.FindTools(os.Getenv("IMAGEMAGICK_BIN"), os.Getenv("FFMPEG_BIN"))
+	var web fs.FS
+	if sub, err := fs.Sub(webdist, "webdist"); err == nil {
+		if _, err := fs.Stat(sub, "index.html"); err == nil {
+			web = sub
+		}
+	}
+	server := httpapi.New(httpapi.Config{
+		DataDir: data, BaseURL: baseURL, SetupToken: setupToken, TrustProxy: env("TRUST_PROXY", "false") == "true",
+		MaxUploadBytes: maxUpload, Development: !production, DevFrontendURL: os.Getenv("DEV_FRONTEND_URL"),
+		Version: version, Commit: commit, LastFMAPIKey: os.Getenv("LASTFM_API_KEY"),
+	}, st, &media.Library{Root: data}, tools, cookies, log, web)
+
+	interval, err := time.ParseDuration(env("BACKUP_INTERVAL", "24h"))
+	if err != nil {
+		return fmt.Errorf("BACKUP_INTERVAL: %w", err)
+	}
+	retention, _ := strconv.Atoi(env("BACKUP_RETENTION", "2"))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	work, cancelWork := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		server.Run(work, interval, retention)
+		close(done)
+	}()
+
+	httpServer := &http.Server{Addr: addr, Handler: server.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 1 << 20}
+	errs := make(chan error, 1)
+	go func() {
+		log.Info("flowerpress listening", "address", addr, "data_dir", data, "version", version,
+			"imagemagick", tools.ImageMagick != "", "ffmpeg", tools.FFmpeg != "")
+		errs <- httpServer.ListenAndServe()
+	}()
+	select {
+	case <-ctx.Done():
+		log.Info("shutdown requested")
+	case err := <-errs:
+		if !errors.Is(err, http.ErrServerClosed) {
+			cancelWork()
+			return err
+		}
+	}
+	server.Drain()
+	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err = httpServer.Shutdown(shutdown)
+	cancelWork()
+	<-done
+	log.Info("shutdown complete")
+	return err
+}
+
+func seedDevOwner(st *store.Store) error {
+	hash, err := auth.HashPassword("flowerpress123")
+	if err != nil {
+		return err
+	}
+	_, recovery, err := auth.NewRecoveryKey()
+	if err != nil {
+		return err
+	}
+	_, err = st.CreateOwner("dev", hash, recovery)
+	return err
+}
+
+// prepareScratch makes sure TMPDIR (and ImageMagick's MAGICK_TEMPORARY_PATH)
+// exist and are writable, emptying them when they sit inside DATA_DIR.
+func prepareScratch(data string) error {
+	abs, err := filepath.Abs(data)
+	if err != nil {
+		return err
+	}
+	for _, dir := range []string{os.TempDir(), os.Getenv("MAGICK_TEMPORARY_PATH")} {
+		if dir == "" {
+			continue
+		}
+		if !filepath.IsAbs(dir) {
+			return fmt.Errorf("%q must be an absolute path", dir)
+		}
+		if rel, err := filepath.Rel(abs, dir); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			}
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runBackup(args []string) error {
+	dir := filepath.Join(dataDir(), "backups")
+	if len(args) > 0 {
+		dir = args[0]
+	}
+	st, err := store.Open(filepath.Join(dataDir(), "flowerpress.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	info, err := backup.Create(st, &media.Library{Root: dataDir()}, dir, 0)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s (%d objects)\n", filepath.Join(dir, info.Name), info.Objects)
+	return nil
+}
+
+func runVerify(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: neworigami verify-backup <path>")
+	}
+	m, err := backup.Verify(args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("ok: %d objects, schema %d, made %s\n", len(m.Objects), m.Schema, m.CreatedAt.Format(time.RFC3339))
+	return nil
+}
+
+func runRestore(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: neworigami restore-backup <path> (with the server stopped)")
+	}
+	if err := backup.Restore(args[0], dataDir()); err != nil {
+		return err
+	}
+	fmt.Println("restored; renditions are regenerated when the server starts")
+	return nil
+}

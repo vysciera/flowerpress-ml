@@ -141,9 +141,15 @@ header pair.
 
 Kept up to date as milestones land.
 
-- [ ] M1 foundation: SQLite binding, migrations, config, owner auth, sessions and CSRF, health, settings
-- [ ] M2 graph: nodes, edges, kinds, publication, revisions, aliases, review links, membrane projection
-- [ ] M3 media: materials, renditions, links, gated bytes
-- [ ] M4 features: photographic, articles, exhibitions, artifacts, applications, House, About and site, feeds, Last.fm, backups and export
+- [x] M1 foundation: SQLite binding, migrations, config, owner auth, sessions and CSRF, health, settings
+- [x] M2 graph: nodes, edges, kinds, publication, revisions, aliases, review links, membrane projection
+- [x] M3 media: materials, renditions, links, gated bytes
+- [x] M4 features (backend): photographic, articles, exhibitions, artifacts, applications, House, About and site, feeds, Last.fm, backups and export
+  - Not carried over yet:
+    - bulk editing;
+    - the contact-sheet workstation (moving to the browser, per the design record);
+    - static-site export and restore rehearsal;
+    - restoring an uploaded site archive from the dashboard (`restore-backup` covers it offline).
+  - Snapshots hard-link the immutable originals, so they protect against deletion and replacement but not against the disk itself. Keep an off-host copy with `ops/backup.sh`.
 - [ ] M5 frontend rewired
 - [ ] M6 packaging and an end-to-end run

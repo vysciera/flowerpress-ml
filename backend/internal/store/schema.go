@@ -157,19 +157,6 @@ CREATE TABLE settings (
 	updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE listening_tracks (
-	id INTEGER PRIMARY KEY,
-	played_at INTEGER NOT NULL,
-	artist TEXT NOT NULL,
-	track TEXT NOT NULL,
-	album TEXT NOT NULL DEFAULT '',
-	url TEXT NOT NULL DEFAULT '',
-	image_url TEXT NOT NULL DEFAULT '',
-	now_playing INTEGER NOT NULL DEFAULT 0,
-	fetched_at INTEGER NOT NULL,
-	UNIQUE (played_at, artist, track)
-);
-
 CREATE TABLE listening_publications (
 	id INTEGER PRIMARY KEY,
 	kind TEXT NOT NULL,

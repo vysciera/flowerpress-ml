@@ -176,3 +176,43 @@ func (s *Store) AuditLog(limit int) ([]AuditEntry, error) {
 	}
 	return out, nil
 }
+
+// ListeningPublication is one published track, kept as history.
+type ListeningPublication struct {
+	ID          int64           `json:"id"`
+	Kind        string          `json:"kind"`
+	Payload     json.RawMessage `json:"payload"`
+	PublishedAt time.Time       `json:"published_at"`
+}
+
+// AddListeningPublication records a publication and keeps the newest 200.
+func (s *Store) AddListeningPublication(kind string, payload any) error {
+	if err := s.db.Exec(`INSERT INTO listening_publications(kind, payload, published_at) VALUES (?, ?, ?)`, kind, mustJSON(payload), s.Now()); err != nil {
+		return err
+	}
+	return s.db.Exec(`DELETE FROM listening_publications WHERE id <= (SELECT id FROM listening_publications ORDER BY id DESC LIMIT 1 OFFSET 200)`)
+}
+
+// ListeningHistory returns publications, newest first.
+func (s *Store) ListeningHistory(limit int) ([]ListeningPublication, error) {
+	rows, err := s.db.Query(`SELECT id, kind, payload, published_at FROM listening_publications ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ListeningPublication, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		var p ListeningPublication
+		var payload string
+		if err := sqlite.Scan(row, &p.ID, &p.Kind, &payload, &p.PublishedAt); err != nil {
+			return nil, err
+		}
+		p.Payload = json.RawMessage(payload)
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// DeleteListeningPublication removes one history entry.
+func (s *Store) DeleteListeningPublication(id int64) error {
+	return s.db.Exec(`DELETE FROM listening_publications WHERE id = ?`, id)
+}
