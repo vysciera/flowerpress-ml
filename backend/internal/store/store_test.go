@@ -3,320 +3,368 @@ package store
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestStorePersistsSlugsStatusAndRedirects(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "database.sqlite")
-	st, err := Open(path)
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "flowerpress.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, err := st.CreateUser("archive", "hash", "recovery")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if user.SessionVersion != 1 {
-		t.Fatalf("session version = %d", user.SessionVersion)
-	}
-	if _, err := st.CreateUser("ARCHIVE", "hash", "recovery"); !errors.Is(err, ErrUsernameTaken) {
-		t.Fatalf("expected username conflict, got %v", err)
-	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
 
-	created, err := st.CreateProject(Project{
-		Slug: "field-notes", Title: "Field Notes", DateYear: "jul '26", Description: "A summary.", Text: "Full text.",
-		Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic},
-		Images: []ProjectImage{{Path: "projects/a.png", Description: "First image", Date: "jul 2026"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if created.Public().LinkURL != "/articles/field-notes" {
-		t.Fatalf("unexpected link: %#v", created.Public())
-	}
-	if created.Public().Images[0].Title != "untitled" {
-		t.Fatalf("blank image title was not normalized: %#v", created.Public().Images[0])
-	}
-	if created.Public().Images[0].Date != "jul 2026" || created.Public().Images[0].Description != "First image" {
-		t.Fatalf("image editorial metadata was not preserved: %#v", created.Public().Images[0])
-	}
+func ptr[T any](v T) *T { return &v }
 
-	updated, err := st.UpdateProject(created.ID, Project{
-		Slug: "field-notes-revised", Title: "Field Notes", DateYear: "aug '26", Description: "Updated.", Text: "Updated text.",
-		Type: ProjectTypePhotographic, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate},
-		Images:        []ProjectImage{{Path: "projects/a.png", Description: "Updated metadata"}, {Path: "projects/b.png"}},
-		ThumbnailPath: "projects/b.png",
-	})
+func mustNode(t *testing.T, s *Store, in NodeInput) Node {
+	t.Helper()
+	n, err := s.CreateNode(in)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("create %+v: %v", in, err)
 	}
-	if updated.ResourceName != "field-notes" || updated.Public().LinkURL != "/projects/field-notes-revised" {
-		t.Fatalf("updated routing = %#v", updated.Public())
-	}
-	if _, redirected, err := st.ProjectBySlug("field-notes"); err != nil || !redirected {
-		t.Fatalf("old slug lookup = redirected %v err %v", redirected, err)
-	}
-	if got := st.Projects(false); len(got) != 0 {
-		t.Fatalf("draft leaked into public list: %#v", got)
-	}
-	if got := st.Projects(true); len(got) != 1 {
-		t.Fatalf("admin list count = %d", len(got))
-	}
+	return n
+}
 
-	generated, err := st.CreateProject(Project{Title: "Without Slug", DateYear: "", Description: "Summary", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}, Images: []ProjectImage{{Path: "projects/c.png", Title: "Cover"}}})
-	if err != nil {
+func material(t *testing.T, s *Store, sha, mime string) {
+	t.Helper()
+	if _, err := s.PutMaterial(Material{SHA: sha, MIME: mime, Size: 10, Width: 100, Height: 80}); err != nil {
 		t.Fatal(err)
-	}
-	if generated.ResourceName != "without-slug" || generated.Public().LinkURL != "/articles/without-slug" {
-		t.Fatalf("generated resource link = %#v", generated.Public())
-	}
-	collision, err := st.CreateProject(Project{Title: "Without Slug", Description: "Second", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}, Images: []ProjectImage{{Path: "projects/d.png"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if collision.ResourceName != "without-slug-2" {
-		t.Fatalf("resource collision = %q", collision.ResourceName)
-	}
-	renamed, err := st.UpdateProject(generated.ID, Project{Title: "Renamed Resource", Description: "Summary", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}, Images: generated.Images, ThumbnailPath: generated.ThumbnailPath})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if renamed.Public().LinkURL != "/articles/renamed-resource" {
-		t.Fatalf("renamed resource = %#v", renamed.Public())
-	}
-	if old, redirected, err := st.ProjectBySlug("without-slug"); err != nil || !redirected || old.ID != generated.ID {
-		t.Fatalf("old resource redirect = %#v %v %v", old, redirected, err)
-	}
-
-	about, err := st.SaveAbout(AboutPage{
-		Text: "About", ImagePath: "about/portrait.jpg", ImageDisplaySize: AboutImageSizeMedium,
-		ImageMetadata: AboutImageMetadata{Title: "portrait", Date: "aug 4", Description: "archive portrait", AltText: "A portrait beside a window"},
-		ContactLinks:  []ContactLink{{Label: "email", URL: "mailto:test@example.com"}},
-	})
-	if err != nil || about.Text != "About" {
-		t.Fatalf("about save: %#v %v", about, err)
-	}
-	publicAbout := about.Public()
-	if publicAbout.Image == nil || publicAbout.Image.Title != "portrait" || publicAbout.Image.Date != "aug 4" || publicAbout.Image.Description != "archive portrait" || publicAbout.Image.AltText != "A portrait beside a window" {
-		t.Fatalf("about image metadata: %#v", publicAbout.Image)
-	}
-	if publicAbout.ImageDisplaySize != AboutImageSizeMedium {
-		t.Fatalf("about image display size = %q", publicAbout.ImageDisplaySize)
-	}
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := reopened.UserByID(user.ID)
-	if err != nil || loaded.Username != "archive" {
-		t.Fatalf("user persistence: %#v %v", loaded, err)
-	}
-	p, _, err := reopened.ProjectBySlug("field-notes-revised")
-	if err != nil || p.Publication.Lifecycle != LifecycleDraft || p.Publication.Visibility != VisibilityPrivate || len(p.Images) != 2 {
-		t.Fatalf("project persistence: %#v %v", p, err)
 	}
 }
 
-func TestSlugValidation(t *testing.T) {
-	for _, slug := range []string{"new", "About", "has space", "../bad", "1234"} {
-		if ValidateSlug(slug) == nil {
-			t.Fatalf("accepted invalid slug %q", slug)
+func photo(t *testing.T, s *Store, title, sha string) Node {
+	t.Helper()
+	material(t, s, sha, "image/jpeg")
+	p := mustNode(t, s, NodeInput{Kind: "photograph", Title: ptr(title)})
+	if _, err := s.SetLinks(p.ID, []LinkInput{{Role: "subject", SHA: sha}}); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestOwnerSetupOnce(t *testing.T) {
+	s := open(t)
+	if s.HasOwner() {
+		t.Fatal("owner before setup")
+	}
+	if _, err := s.CreateOwner("bad name!", "h", "r"); !IsValidation(err) {
+		t.Fatalf("bad username accepted: %v", err)
+	}
+	o, err := s.CreateOwner("dirac", "hash", "rec")
+	if err != nil || o.SessionVersion != 1 {
+		t.Fatal(o, err)
+	}
+	if _, err := s.CreateOwner("other", "h", "r"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second owner: %v", err)
+	}
+	o, _ = s.UpdateOwner(OwnerChange{Revoke: true})
+	if o.SessionVersion != 2 {
+		t.Fatal("revoke did not bump the session version")
+	}
+}
+
+func TestKeysSlugsAndAliases(t *testing.T) {
+	s := open(t)
+	a := mustNode(t, s, NodeInput{Kind: "project", Title: ptr("Swans at Dusk!")})
+	b := mustNode(t, s, NodeInput{Kind: "project", Title: ptr("swans at dusk")})
+	if a.Key != "swans-at-dusk" || b.Key != "swans-at-dusk-2" {
+		t.Fatalf("keys %q %q", a.Key, b.Key)
+	}
+	if _, err := s.UpdateNode(b.ID, NodeInput{Slug: ptr("swans-at-dusk")}, 0); !IsValidation(err) {
+		t.Fatalf("slug collided with a key: %v", err)
+	}
+	if _, err := s.UpdateNode(a.ID, NodeInput{Slug: ptr("projects")}, 0); !IsValidation(err) {
+		t.Fatal("reserved slug accepted")
+	}
+	a, err := s.UpdateNode(a.ID, NodeInput{Slug: ptr("dusk")}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err = s.UpdateNode(a.ID, NodeInput{Slug: ptr("evening")}, 0)
+	if err != nil || len(a.Aliases) != 1 || a.Aliases[0] != "dusk" {
+		t.Fatalf("aliases %v %v", a.Aliases, err)
+	}
+	for _, ref := range []string{a.ID, "swans-at-dusk", "evening", "dusk"} {
+		got, err := s.ResolveNode(ref)
+		if err != nil || got.ID != a.ID {
+			t.Fatalf("resolve %q: %v %v", ref, got.ID, err)
 		}
 	}
-	if err := ValidateSlug("coastal-studies"); err != nil {
-		t.Fatal(err)
+	// An alias stays reserved for its node.
+	if _, err := s.UpdateNode(b.ID, NodeInput{Slug: ptr("dusk")}, 0); !IsValidation(err) {
+		t.Fatal("another node took an alias")
 	}
-	if got := Slugify("Coastal Studies: July 2026"); got != "coastal-studies-july-2026" {
-		t.Fatalf("slugify = %q", got)
+	// The original node can take its alias back.
+	if a, err = s.UpdateNode(a.ID, NodeInput{Slug: ptr("dusk")}, 0); err != nil || a.Slug != "dusk" {
+		t.Fatal(err)
 	}
 }
 
-func TestLegacyJSONRequiresExplicitMigration(t *testing.T) {
-	dir := t.TempDir()
-	legacyPath := filepath.Join(dir, "database.json")
-	payload := defaultDatabase()
-	payload.Users = []User{{ID: 1, Username: "legacy", PasswordHash: "hash", RecoveryKeyHash: "recovery", SessionVersion: 1}}
-	payload.NextUserID = 2
-	contents, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
+func TestAttributesFollowKind(t *testing.T) {
+	s := open(t)
+	if _, err := s.CreateNode(NodeInput{Kind: "article", Attributes: &Attributes{Layout: "triptych"}}); !IsValidation(err) {
+		t.Fatal("artifact layout accepted on an article")
 	}
-	if err := os.WriteFile(legacyPath, contents, 0o600); err != nil {
-		t.Fatal(err)
+	p := mustNode(t, s, NodeInput{Kind: "project", Form: ptr("photographic"), Title: ptr("p")})
+	if p.Attributes.Views == nil || p.Attributes.Views.Default != "slideshow" {
+		t.Fatalf("default view %+v", p.Attributes.Views)
 	}
-	if _, err := Open(legacyPath); !errors.Is(err, ErrCanonicalMigrationRequired) {
-		t.Fatalf("legacy JSON runtime open = %v", err)
+	if _, err := s.UpdateNode(p.ID, NodeInput{Attributes: &Attributes{Views: &Views{Default: "carousel"}}}, 0); !IsValidation(err) {
+		t.Fatal("unknown view accepted")
 	}
-	report, err := MigrateToCanonical(legacyPath)
-	if err != nil {
-		t.Fatal(err)
+	app := mustNode(t, s, NodeInput{Kind: "application", Title: ptr("a"), Attributes: &Attributes{URL: "https://x.example"}})
+	if app.Attributes.Status == nil || app.Attributes.Status.State != "unknown" {
+		t.Fatal("application status should start unknown")
 	}
-	if report.SourceFormat != "json" || report.TargetFormat != canonicalStorageName {
-		t.Fatalf("migration report = %#v", report)
-	}
-	if filepath.Base(report.DatabasePath) != "neworigami.sqlite" {
-		t.Fatalf("database path = %q, want neworigami.sqlite", report.DatabasePath)
-	}
-	st, err := Open(report.DatabasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if _, err := st.UserByUsername("legacy"); err != nil {
-		t.Fatalf("legacy user missing after explicit migration: %v", err)
-	}
-	if _, err := os.Stat(legacyPath); err != nil {
-		t.Fatalf("legacy JSON source should be retained: %v", err)
-	}
-	if err := st.IntegrityCheck(); err != nil {
-		t.Fatalf("SQLite integrity check failed: %v", err)
+	if _, err := s.CreateNode(NodeInput{Kind: "exhibition", Attributes: &Attributes{StartsAt: "2026-05-01", EndsAt: "2026-04-01"}}); !IsValidation(err) {
+		t.Fatal("backwards exhibition accepted")
 	}
 }
 
-func TestAudioViewerPresentationNormalizesToInline(t *testing.T) {
-	asset := ProjectAsset{
-		ID:           "audio-1",
-		Kind:         AssetKindAudio,
-		Format:       "mp3",
-		OriginalName: "field-recording.mp3",
-		Path:         "assets/field-recording.mp3",
-		DisplayMode:  AssetDisplayViewer,
+func TestContentsSpreadsAndCycles(t *testing.T) {
+	s := open(t)
+	seq := mustNode(t, s, NodeInput{Kind: "project", Form: ptr("photographic"), Title: ptr("seq")})
+	var photos []Node
+	for i, sha := range []string{"a1", "a2", "a3", "a4", "a5"} {
+		photos = append(photos, photo(t, s, "p"+string(rune('1'+i)), strings.Repeat(sha, 32)))
 	}
-	asset.Normalize()
-	if asset.DisplayMode != AssetDisplayInline {
-		t.Fatalf("audio display mode = %q, want %q", asset.DisplayMode, AssetDisplayInline)
+	items := []ContentItem{
+		{Target: photos[0].ID, Context: json.RawMessage(`{"note":"pair"}`)},
+		{Target: photos[1].Key, Joined: true},
+		{Target: photos[2].ID},
+		{Target: photos[3].ID, Joined: true},
+		{Target: photos[4].ID, Joined: true},
+	}
+	edges, err := s.SetContents(seq.ID, items)
+	if err != nil || len(edges) != 5 || !edges[1].Joined || edges[1].Target != photos[1].ID {
+		t.Fatalf("contents %+v %v", edges, err)
+	}
+	if _, err := s.SetContents(seq.ID, []ContentItem{{Target: photos[0].ID, Joined: true}}); !IsValidation(err) {
+		t.Fatal("first item joined")
+	}
+	four := append(items[:0:0], items...)
+	four = append(four, ContentItem{Target: photos[0].ID, Joined: true})
+	if _, err := s.SetContents(seq.ID, four); !IsValidation(err) {
+		t.Fatal("a four-photograph spread was accepted")
+	}
+	if _, err := s.SetContents(seq.ID, []ContentItem{{Target: photos[0].ID, Context: json.RawMessage(`{"colour":"red"}`)}}); !IsValidation(err) {
+		t.Fatal("unknown context key accepted")
+	}
+	doc := mustNode(t, s, NodeInput{Kind: "project", Title: ptr("doc")})
+	if _, err := s.SetContents(seq.ID, []ContentItem{{Target: doc.ID}}); !IsValidation(err) {
+		t.Fatal("photographic project took a project")
+	}
+	inner := mustNode(t, s, NodeInput{Kind: "project", Title: ptr("inner")})
+	if _, err := s.SetContents(doc.ID, []ContentItem{{Target: inner.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetContents(inner.ID, []ContentItem{{Target: doc.ID}}); !IsValidation(err) {
+		t.Fatal("cycle accepted")
+	}
+	// Changing form refuses what the new form can't hold.
+	if _, err := s.UpdateNode(doc.ID, NodeInput{Form: ptr("photographic")}, 0); !IsValidation(err) {
+		t.Fatal("form change kept a contained project")
 	}
 }
 
-func TestProjectRedirectMayBeDiscardedOnRename(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "database.sqlite"))
-	if err != nil {
+func TestEdgesLabelsAndReferences(t *testing.T) {
+	s := open(t)
+	a := mustNode(t, s, NodeInput{Kind: "project", Title: ptr("alpha")})
+	b := mustNode(t, s, NodeInput{Kind: "project", Title: ptr("beta")})
+	if _, err := s.CreateEdge(EdgeInput{Source: a.ID, Target: b.ID, Kind: "references"}); !IsValidation(err) {
+		t.Fatal("hand-authored reference accepted")
+	}
+	e, err := s.CreateEdge(EdgeInput{Source: a.Key, Target: b.Key, Kind: "relates", Label: "haunts", Directed: true})
+	if err != nil || !e.Directed || e.Label != "haunts" {
+		t.Fatal(e, err)
+	}
+	p, _ := s.CreateEdge(EdgeInput{Source: a.ID, Target: b.ID, Kind: "precedes"})
+	if !p.Directed {
+		t.Fatal("precedes must be directed")
+	}
+	if _, err := s.CreateEdge(EdgeInput{Source: a.ID, Target: b.ID, Kind: "relates", Label: "haunts"}); !IsValidation(err) {
+		t.Fatal("duplicate edge accepted")
+	}
+	s.CreateEdge(EdgeInput{Source: b.ID, Target: a.ID, Kind: "relates", Label: "echoes"})
+	if n, err := s.RenameLabel("relates", "echoes", "haunts"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	labels, _ := s.Labels()
+	if len(labels) != 1 || labels[0].Count != 2 {
+		t.Fatalf("labels %+v", labels)
+	}
+	// References follow the text and never replace authored edges.
+	if _, err := s.UpdateNode(a.ID, NodeInput{Body: ptr("see [[project:beta|the other]] and [[project:missing]]")}, 0); err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-
-	created, err := st.CreateProject(Project{Title: "First Name", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}})
-	if err != nil {
-		t.Fatal(err)
+	edges, _ := s.EdgesOf(a.ID)
+	var refs, authored int
+	for _, e := range edges {
+		if e.Kind == "references" && e.Derived {
+			refs++
+		} else if e.Source == a.ID {
+			authored++
+		}
 	}
-	if created.Public().LinkURL != "/articles/first-name" {
-		t.Fatalf("initial route = %q", created.Public().LinkURL)
+	if refs != 1 || authored != 2 {
+		t.Fatalf("refs %d authored %d: %+v", refs, authored, edges)
 	}
-
-	updated, err := st.UpdateProjectWithRedirect(created.ID, Project{Title: "Second Name", Text: "Body", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}}, false)
-	if err != nil {
-		t.Fatal(err)
+	if err := s.DeleteEdge(edges[0].ID); err == nil && edges[0].Derived {
+		t.Fatal("derived edge deleted by hand")
 	}
-	if updated.Public().LinkURL != "/articles/second-name" {
-		t.Fatalf("updated route = %q", updated.Public().LinkURL)
-	}
-	if _, _, err := st.ProjectBySlug("first-name"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("discarded route should be unavailable, got %v", err)
+	s.UpdateNode(a.ID, NodeInput{Body: ptr("no references now")}, 0)
+	edges, _ = s.EdgesOf(a.ID)
+	for _, e := range edges {
+		if e.Kind == "references" {
+			t.Fatal("stale reference kept")
+		}
 	}
 }
 
-func TestExhibitionRedirectMayBePreservedOrDiscarded(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "database.sqlite"))
-	if err != nil {
-		t.Fatal(err)
+func TestRevisionsPublishAndWorkingCopy(t *testing.T) {
+	s := open(t)
+	art := mustNode(t, s, NodeInput{Kind: "article", Title: ptr("Essay")})
+	if _, err := s.Publish(art.ID); !IsValidation(err) {
+		t.Fatal("empty article published")
 	}
-	defer st.Close()
-
-	created, err := st.SaveExhibition(Exhibition{Title: "First Exhibition", Slug: "first-exhibition", Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}})
-	if err != nil {
-		t.Fatal(err)
+	art, _ = s.UpdateNode(art.ID, NodeInput{Body: ptr("first words")}, 0)
+	if _, err := s.UpdateNode(art.ID, NodeInput{Body: ptr("x")}, art.Revision-1); !errors.Is(err, ErrConflict) {
+		t.Fatal("stale revision accepted")
 	}
-	preserved, err := st.SaveExhibitionWithRedirect(Exhibition{ID: created.ID, Title: "Second Exhibition", Slug: "second-exhibition", Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}}, true)
-	if err != nil {
-		t.Fatal(err)
+	art, err := s.Publish(art.ID)
+	if err != nil || art.Lifecycle != "published" || art.WorkingChanges || art.PublishedAt == nil {
+		t.Fatal(art, err)
 	}
-	if _, redirected, err := st.ExhibitionBySlugWithRedirect("first-exhibition", false); err != nil || !redirected {
-		t.Fatalf("preserved exhibition route = redirected %v err %v", redirected, err)
+	art, _ = s.UpdateNode(art.ID, NodeInput{Body: ptr("second thoughts")}, 0)
+	if !art.WorkingChanges {
+		t.Fatal("edit after publishing should be a working change")
 	}
-	if _, err := st.SaveExhibitionWithRedirect(Exhibition{ID: preserved.ID, Title: "Third Exhibition", Slug: "third-exhibition", Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}}, false); err != nil {
-		t.Fatal(err)
+	pub, err := s.GetPublished(art.ID)
+	if err != nil || pub.Content.Body != "first words" {
+		t.Fatalf("witness copy moved: %q %v", pub.Content.Body, err)
 	}
-	if _, _, err := st.ExhibitionBySlugWithRedirect("second-exhibition", false); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("discarded exhibition route should be unavailable, got %v", err)
+	// Saving the same content records no new revision.
+	before := art.Revision
+	art, _ = s.UpdateNode(art.ID, NodeInput{Body: ptr("second thoughts")}, 0)
+	if art.Revision != before {
+		t.Fatal("no-op save made a revision")
 	}
-	if _, redirected, err := st.ExhibitionBySlugWithRedirect("first-exhibition", false); err != nil || !redirected {
-		t.Fatalf("older preserved exhibition route should remain, redirected %v err %v", redirected, err)
+	revs, _ := s.Revisions(art.ID)
+	var published int64
+	for _, r := range revs {
+		if r.Published {
+			published = r.Number
+		}
 	}
-}
-
-func TestExhibitionCurationAndReviewLinks(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "database.sqlite"))
-	if err != nil {
-		t.Fatal(err)
+	if published == 0 {
+		t.Fatal("published revision not marked")
 	}
-	defer st.Close()
-
-	project, err := st.CreateProject(Project{Title: "Curated Work", Type: ProjectTypePhotographic, Publication: PublicationState{Lifecycle: LifecyclePublished, Visibility: VisibilityPublic}})
-	if err != nil {
-		t.Fatal(err)
+	art, err = s.RestoreRevision(art.ID, published)
+	if err != nil || art.Body != "first words" || art.Revision <= before {
+		t.Fatal(art.Body, err)
 	}
-	exhibition, err := st.SaveExhibition(Exhibition{
-		Title: "Curated Show", Slug: "curated-show", Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate},
-		CuratedProjectIDs: []int64{project.ID, project.ID},
-		Items:             []ExhibitionItem{{ProjectID: project.ID, ImageID: "image-1"}},
-	})
-	if err != nil {
-		t.Fatal(err)
+	art, _ = s.Unpublish(art.ID)
+	if art.Lifecycle != "draft" {
+		t.Fatal("unpublish")
 	}
-	if len(exhibition.CuratedProjectIDs) != 1 || exhibition.CuratedProjectIDs[0] != project.ID {
-		t.Fatalf("curated project ids = %#v", exhibition.CuratedProjectIDs)
-	}
-
-	token := "exhibition-review-token"
-	link, err := st.CreateExhibitionReviewLink(exhibition.ID, "editor", HashReviewToken(token), time.Now().UTC().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !st.ValidateExhibitionReviewToken(exhibition.ID, token) {
-		t.Fatal("expected exhibition review token to validate")
-	}
-	if err := st.RevokeExhibitionReviewLink(exhibition.ID, link.ID); err != nil {
-		t.Fatal(err)
-	}
-	if st.ValidateExhibitionReviewToken(exhibition.ID, token) {
-		t.Fatal("revoked exhibition review token still validates")
+	if _, err := s.GetPublished(art.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("witness copy kept after unpublishing")
 	}
 }
 
-func TestCanonicalResourceReviewTokenValidation(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "review-resource.sqlite"))
-	if err != nil {
-		t.Fatal(err)
+func TestPhotographsReachTheWitnessThroughPublishedNodes(t *testing.T) {
+	s := open(t)
+	sha := strings.Repeat("ab", 32)
+	p := photo(t, s, "dusk", sha)
+	if _, err := s.Publish(p.ID); !IsValidation(err) {
+		t.Fatal("photograph published on its own")
 	}
-	defer st.Close()
-	project, err := st.CreateProject(Project{Title: "Review Project", Type: ProjectTypeArticle, Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
-	if err != nil {
-		t.Fatal(err)
+	seq := mustNode(t, s, NodeInput{Kind: "project", Form: ptr("photographic"), Title: ptr("seq")})
+	s.SetContents(seq.ID, []ContentItem{{Target: p.ID}})
+	if showers, _ := s.MaterialShowers(sha); len(showers) != 0 {
+		t.Fatal("unpublished sequence shows its photograph")
 	}
-	projectToken := "project-review-token"
-	if _, err := st.CreateReviewLink(project.ID, "editor", HashReviewToken(projectToken), time.Now().UTC().Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	s.Publish(seq.ID)
+	if showers, _ := s.MaterialShowers(sha); len(showers) != 1 || showers[0] != seq.ID {
+		t.Fatalf("showers %v", showers)
 	}
-	if !st.ValidateResourceReviewToken(project.ResourceID, projectToken) {
-		t.Fatal("canonical project resource token did not validate")
+	// Replacing the photograph's subject moves the reach with it (photographs are live).
+	other := strings.Repeat("cd", 32)
+	material(t, s, other, "image/png")
+	s.SetLinks(p.ID, []LinkInput{{Role: "subject", SHA: other}})
+	if showers, _ := s.MaterialShowers(other); len(showers) != 1 {
+		t.Fatal("new subject not reachable")
 	}
+	if err := s.DeleteMaterial(other); !IsValidation(err) {
+		t.Fatal("linked material deleted")
+	}
+	// Artifacts lock their own links in the snapshot.
+	art := mustNode(t, s, NodeInput{Kind: "artifact", Form: ptr("audio"), Title: ptr("song")})
+	material(t, s, strings.Repeat("ef", 32), "audio/mpeg")
+	if _, err := s.SetLinks(art.ID, []LinkInput{{Role: "subject", SHA: sha}}); !IsValidation(err) {
+		t.Fatal("audio artifact took a subject")
+	}
+	s.SetLinks(art.ID, []LinkInput{{Role: "audio", SHA: strings.Repeat("ef", 32)}})
+	s.Publish(art.ID)
+	s.SetLinks(art.ID, nil)
+	if showers, _ := s.MaterialShowers(strings.Repeat("ef", 32)); len(showers) != 1 {
+		t.Fatal("published snapshot lost its audio")
+	}
+	if err := s.DeleteMaterial(strings.Repeat("ef", 32)); !IsValidation(err) {
+		t.Fatal("material of a published snapshot deleted")
+	}
+}
 
-	exhibition, err := st.SaveExhibition(Exhibition{Title: "Review Exhibition", Slug: "review-exhibition", Publication: PublicationState{Lifecycle: LifecycleDraft, Visibility: VisibilityPrivate}})
+func TestSchedules(t *testing.T) {
+	s := open(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	soon := now.Add(time.Hour)
+	later := now.Add(48 * time.Hour)
+	doc := mustNode(t, s, NodeInput{Kind: "project", Title: ptr("timed")})
+	s.UpdateNode(doc.ID, NodeInput{PublishAt: ptr(&soon), UnpublishAt: ptr(&later)}, 0)
+	if changed, _ := s.ApplySchedules(); len(changed) != 0 {
+		t.Fatal("published early")
+	}
+	now = now.Add(2 * time.Hour)
+	if changed, _ := s.ApplySchedules(); len(changed) != 1 {
+		t.Fatal("not published on time")
+	}
+	if n, _ := s.GetNode(doc.ID); n.Lifecycle != "published" || n.PublishAt != nil {
+		t.Fatal(n.Lifecycle)
+	}
+	now = now.Add(72 * time.Hour)
+	s.ApplySchedules()
+	if n, _ := s.GetNode(doc.ID); n.Lifecycle != "archived" {
+		t.Fatal("not archived on time")
+	}
+	// A schedule that can't publish is dropped, not retried forever.
+	empty := mustNode(t, s, NodeInput{Kind: "article", Title: ptr("empty")})
+	past := now.Add(-time.Minute)
+	s.UpdateNode(empty.ID, NodeInput{PublishAt: ptr(&past)}, 0)
+	s.ApplySchedules()
+	if n, _ := s.GetNode(empty.ID); n.Lifecycle != "draft" || n.PublishAt != nil {
+		t.Fatal("failed schedule kept")
+	}
+}
+
+func TestReviewLinks(t *testing.T) {
+	s := open(t)
+	n := mustNode(t, s, NodeInput{Kind: "project", Title: ptr("secret")})
+	l, err := s.CreateReviewLink(n.ID, "for k", "hash1", s.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	exhibitionToken := "exhibition-review-token"
-	if _, err := st.CreateExhibitionReviewLink(exhibition.ID, "curator", HashReviewToken(exhibitionToken), time.Now().UTC().Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	if id, err := s.ReviewTokenNode("hash1"); err != nil || id != n.ID {
+		t.Fatal(id, err)
 	}
-	if !st.ValidateResourceReviewToken(exhibition.ResourceID, exhibitionToken) {
-		t.Fatal("canonical exhibition resource token did not validate")
-	}
-	if st.ValidateResourceReviewToken(project.ResourceID, exhibitionToken) {
-		t.Fatal("review token crossed canonical resource boundary")
+	s.RevokeReviewLink(n.ID, l.ID)
+	if _, err := s.ReviewTokenNode("hash1"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("revoked token still works")
 	}
 }
