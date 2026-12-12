@@ -33,16 +33,17 @@ A private package needs `DENDROPHYLAX_GHCR_USERNAME` and the token file on the h
 Why each of these is needed:
 
 - **`TMPDIR`.** Containers get a small `/tmp` (64 MiB) that counts against
-  memory. Flowerpress spools large multipart uploads, archive exports, contact
-  sheets and ImageMagick scratch files to `TMPDIR`, so it is moved onto the
+  memory. Flowerpress spools large uploads, export ZIPs and ImageMagick and ffmpeg
+  scratch files to `TMPDIR`, so it is moved onto the
   data disk. Flowerpress empties it on start.
 - **Memory.** ImageMagick may use 256 MiB plus 512 MiB of mapped memory (see
   `deploy/imagemagick-policy.xml`), above the host's default container limit.
 - **Stop timeout.** Flowerpress drains for up to 30 seconds after SIGTERM.
 - **Snapshot exclusions.** Dendrophylax snapshots the data before every deploy
-  and on rollbacks. `backups/` holds Flowerpress's own full archives, and
-  `tmp/` is scratch space, so neither belongs in them. Restores leave both as
-  they are.
+  and on rollbacks. `backups/` holds Flowerpress's own snapshots, and `tmp/`
+  is scratch space, so neither belongs in them. Restores leave both as they
+  are. `renditions/` can be excluded too if snapshots are tight on space;
+  Flowerpress rebuilds missing renditions in the background.
 
 ## In Cypress
 
@@ -60,14 +61,16 @@ Why each of these is needed:
 From the shell instead:
 
 ```sh
-sudo dendrophylax release <app-id> source dist/flowerpress-dendrophylax.zip --version 0.8.0-dev
+sudo dendrophylax release <app-id> source dist/flowerpress-dendrophylax.zip --version 1.0.0-rewrite
 openssl rand -base64 48 | sudo dendrophylax secret <app-id> set SESSION_SECRET
 openssl rand -base64 32 | sudo dendrophylax secret <app-id> set SETUP_TOKEN
 sudo dendrophylax apply <app-id> deploy/dendrophylax-spec.example.json   # after editing it
 ```
 
-## Moving an existing site
+## Moving from v81
 
-Export a site archive from the current installation (Archive Operations),
-then restore it into the new one. Databases at `canonical-v7` need
-`neworigami migrate` first; this version refuses to start on them.
+The rewrite starts fresh: it does not read a v81 database or site archive.
+Give it its own application (or a fresh `/app/data`) and keep the v81 data
+until the new site has what you want from it. Pointing this version at a v81
+data directory does no harm, since its files are named differently, but
+nothing there is used.

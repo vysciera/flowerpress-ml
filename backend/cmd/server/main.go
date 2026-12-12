@@ -88,6 +88,12 @@ func serve(log *slog.Logger) error {
 		baseURL = "http://localhost" + addr
 	}
 	secure := env("COOKIE_SECURE", strconv.FormatBool(production)) == "true"
+	if production && !strings.HasPrefix(baseURL, "https://") && env("ALLOW_INSECURE_BASE_URL", "") != "1" {
+		return errors.New("BASE_URL must be https:// in production")
+	}
+	if production && !secure && env("ALLOW_INSECURE_BASE_URL", "") != "1" {
+		return errors.New("COOKIE_SECURE must be true in production")
+	}
 	secret := env("SESSION_SECRET", "")
 	if !production && secret == "" {
 		secret = "development-only-session-secret-not-for-production"

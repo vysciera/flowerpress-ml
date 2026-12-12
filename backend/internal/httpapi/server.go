@@ -280,11 +280,12 @@ type limiter struct {
 	max    int
 	window time.Duration
 	hits   map[string][]time.Time
+	noted  map[string]time.Time // last refusal written to the audit log
 }
 
 // allow reports whether key may act again under the named limit.
 func (s *Server) allow(name, key string, max int, window time.Duration) bool {
-	v, _ := s.limits.LoadOrStore(name, &limiter{max: max, window: window, hits: map[string][]time.Time{}})
+	v, _ := s.limits.LoadOrStore(name, &limiter{max: max, window: window, hits: map[string][]time.Time{}, noted: map[string]time.Time{}})
 	l := v.(*limiter)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -300,11 +301,17 @@ func (s *Server) allow(name, key string, max int, window time.Duration) bool {
 		for k, hits := range l.hits {
 			if len(hits) == 0 || hits[len(hits)-1].Before(cutoff) {
 				delete(l.hits, k)
+				delete(l.noted, k)
 			}
 		}
 	}
 	if len(recent) >= l.max {
 		l.hits[key] = recent
+		// Record the first refusal of a window, not every one.
+		if l.noted[key].Before(cutoff) {
+			l.noted[key] = now
+			s.store.Audit("rate-limited", name, "", key)
+		}
 		return false
 	}
 	l.hits[key] = append(recent, now)

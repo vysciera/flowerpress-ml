@@ -60,14 +60,16 @@ Everything that must survive replacement of the container lives below `/app/data
 
 ```text
 /app/data/
-  neworigami.sqlite
-  uploads/
-  backups/
+  flowerpress.db     (+ -wal, -shm)
+  objects/           originals, content-addressed, read-only
+  renditions/        derived; regenerated if lost
+  backups/           Flowerpress snapshots
+  tmp/               scratch, when TMPDIR points here
 ```
 
 Microgarden should bind or volume-mount that directory from durable storage. On the Raspberry Pi deployment this can live beneath the NVMe application root, for example `/srv/nvme/apps/flowerpress/data`, while the container continues to see `/app/data`.
 
-Do not persist the rest of the container filesystem. The image is replaceable and runs read-only cleanly with `/tmp` supplied as tmpfs.
+Do not persist the rest of the container filesystem. The image is replaceable and runs read-only, with `/tmp` as tmpfs or `TMPDIR=/app/data/tmp`.
 
 ## Ingress and proxy trust
 

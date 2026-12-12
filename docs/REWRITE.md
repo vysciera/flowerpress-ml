@@ -151,5 +151,15 @@ Kept up to date as milestones land.
     - static-site export and restore rehearsal;
     - restoring an uploaded site archive from the dashboard (`restore-backup` covers it offline).
   - Snapshots hard-link the immutable originals, so they protect against deletion and replacement but not against the disk itself. Keep an off-host copy with `ops/backup.sh`.
-- [ ] M5 frontend rewired
-- [ ] M6 packaging and an end-to-end run
+- [x] M5 frontend rewired: public views read Witness views through
+  `frontend/src/lib/flowerpress.js`; one `NodeEditor` edits every kind; the
+  owner pages use the new endpoints. Retired with the backend features above:
+  collections, bulk editing, the contact-sheet workstation, archive import at
+  registration, restore rehearsal, repair and database-maintenance buttons.
+- [x] M6 packaging: slimmer runtime image (fonts, Poppler and the contact-sheet
+  settings gone; ImageMagick and ffmpeg stay, both optional), env examples, docs. End-to-end run against
+  the built binary: setup, upload, publish, membrane checks (drafts 404,
+  originals refused, `/uploads/` gone, working copy invisible), snapshot,
+  verify and offline restore. The v81 design notes are kept in `docs/v81/`.
+  - Not run here: the Docker build itself (base images could not be pulled in
+    the build environment). The first Dendrophylax build is its first real run.
