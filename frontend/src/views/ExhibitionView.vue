@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../lib/api.js'
+import { adaptExhibition } from '../lib/flowerpress.js'
 import { renderMarkdown } from '../lib/text.js'
 import { openLightbox } from '../state/lightbox.js'
 import { navigate, query, route, routeClick } from '../state/router.js'
@@ -11,13 +12,11 @@ const exhibition = ref(null)
 const reviewToken = query('review')
 const loading = ref(true)
 const error = ref('')
-const lightboxItems = computed(() => (exhibition.value?.items || []).map((item) => item.image || item.project.thumbnail_image).filter(Boolean))
+const lightboxItems = computed(() => (exhibition.value?.items || []).map((item) => item.image || item.project?.thumbnail_image).filter(Boolean))
 onMounted(async () => {
   try {
     const suffix = reviewToken ? `?review=${encodeURIComponent(reviewToken)}` : ''
-    const data = await api(`/api/exhibitions/${encodeURIComponent(slug)}${suffix}`, { cache: 'no-store' })
-    exhibition.value = data.exhibition
-    if (data.redirected) await navigate(`${exhibition.value.link_url}${suffix}`, { replace: true, bypassGuard: true })
+    exhibition.value = adaptExhibition(await api(`/api/w/nodes/${encodeURIComponent(slug)}${suffix}`, { cache: 'no-store' }))
     document.title = `${exhibition.value.title} — new origami.`
   }
   catch (caught) { error.value = caught.message }

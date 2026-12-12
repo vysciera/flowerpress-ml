@@ -3,8 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ProjectAssets from '../components/ProjectAssets.vue'
 import AudioPlayer from '../components/AudioPlayer.vue'
 import AssetViewer from '../components/AssetViewer.vue'
-import ContactSheetWorkstation from '../components/ContactSheetWorkstation.vue'
-import { api } from '../lib/api.js'
+import { owner, witness } from '../lib/flowerpress.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { articleImageReferences, extractHeadings, renderMarkdown, splitMarkdownPages } from '../lib/text.js'
 import { openLightbox } from '../state/lightbox.js'
@@ -15,18 +14,15 @@ const FAVICON_URL = '/favicon.ico'
 const articleRoute = route.path.startsWith('/articles/')
 const slug = articleRoute ? articleSlug(route.path) : projectSlug(route.path)
 const resourceBase = articleRoute ? '/articles' : '/projects'
-const apiBase = articleRoute ? '/api/articles' : '/api/projects'
 const project = ref(null)
 const contents = ref([])
 const backlinks = ref([])
-const projectIndex = ref([])
 const loading = ref(true)
 const error = ref('')
 const locked = ref(false)
 const password = ref('')
 const unlocking = ref(false)
 const slide = ref(0)
-const contactSheetWorkstationOpen = ref(false)
 const assetViewer = ref(null)
 const filmstripRef = ref(null)
 const reviewQuery = computed(() => new URLSearchParams(route.search).get('review') || '')
@@ -34,31 +30,7 @@ let reviewValidationTimer = 0
 const projectImages = computed(() => project.value?.images?.length
   ? project.value.images
   : (project.value?.image_urls || []).map((url, index) => ({ id: String(index + 1), url, title: '', description: '', date: '', focal_x: 50, focal_y: 50 })))
-const authoredPhotographImages = computed(() => contents.value.filter((item) => item.kind === 'photograph' && item.media?.url).map((item, index) => ({
-  id: `photograph-${item.membership_id || index + 1}`, resource_id: item.resource_id, url: item.media.url, poster_url: item.media.poster_url || '',
-  title: item.title || '', description: item.caption || '', date: item.date || '', alt_text: item.alt_text || item.media.alt_text || item.title || '',
-  width: item.media.width || 0, height: item.media.height || 0, size_bytes: item.media.size_bytes || 0, processing_status: item.media.processing_status || 'ready',
-  srcset: item.media.srcset || '', sources: item.media.sources || [], animated: Boolean(item.media.animated), frame_count: Number(item.media.frame_count) || 0,
-  duration_ms: Number(item.media.duration_ms) || 0, focal_x: 50, focal_y: 50, metadata: { ...(item.metadata || {}) },
-  display_width: item.metadata?.display_width || 'large',
-  spread_id: item.metadata?.spread_id || '',
-  spread_note: item.metadata?.spread_note || '', spread_prose_enabled: item.metadata?.spread_prose_enabled === 'true' || Boolean(item.metadata?.spread_note),
-})))
-const images = computed(() => {
-  const profile = project.value?.presentation_profile || ''
-  const photographic = project.value?.type === 'Photographic' || ['slideshow', 'vertical', 'grid', 'field', 'contact_sheet'].includes(profile)
-  if (!photographic || !authoredPhotographImages.value.length) return projectImages.value
-  const authoredByURL = new Map(authoredPhotographImages.value.map((image) => [image.url, image]))
-  const used = new Set()
-  const out = projectImages.value.map((image) => {
-    const authored = authoredByURL.get(image.url)
-    if (!authored) return image
-    used.add(authored.resource_id || authored.id)
-    return { ...image, ...authored, id: image.id || authored.id, project_image_id: image.id || '', focal_x: image.focal_x || authored.focal_x || 50, focal_y: image.focal_y || authored.focal_y || 50 }
-  })
-  authoredPhotographImages.value.forEach((image) => { if (!used.has(image.resource_id || image.id)) out.push(image) })
-  return out
-})
+const images = computed(() => projectImages.value)
 const imageCount = computed(() => images.value.length)
 const coverItem = computed(() => {
   if (project.value?.thumbnail_image?.url) return project.value.thumbnail_image
@@ -67,11 +39,12 @@ const coverItem = computed(() => {
 })
 const coverReferencedInline = computed(() => articleRoute && articleImageReferences(project.value?.text || '').includes(String(coverItem.value?.id || '')))
 const coverIndex = computed(() => images.value.findIndex((image) => String(image.id) === String(coverItem.value?.id) || image.url === coverItem.value?.url))
-const projectsByID = computed(() => new Map(projectIndex.value.map((item) => [item.id, item])))
-const related = computed(() => (project.value?.related_project_ids || []).map((id) => projectsByID.value.get(id)).filter(Boolean))
-const parent = computed(() => projectsByID.value.get(project.value?.parent_project_id))
-const previous = computed(() => projectsByID.value.get(project.value?.previous_project_id))
-const nextProject = computed(() => projectsByID.value.get(project.value?.next_project_id))
+// Graph relations arrive resolved through the membrane; a hidden node is a
+// placeholder that only says something is there.
+const related = computed(() => project.value?.related || [])
+const parent = computed(() => null)
+const previous = computed(() => project.value?.previous || null)
+const nextProject = computed(() => project.value?.next || null)
 const presentationProfile = computed(() => project.value?.presentation_profile || '')
 const photographicReading = computed(() => project.value?.type === 'Photographic' || ['slideshow', 'vertical', 'grid', 'field', 'contact_sheet'].includes(presentationProfile.value))
 const primaryPhotographicView = computed(() => presentationProfile.value || 'slideshow')
@@ -236,16 +209,16 @@ function centerActiveFilmstripItem() {
 watch(slide, (index) => { preload(index); centerActiveFilmstripItem() })
 
 async function applyProjectData(data) {
-  project.value = data.project
-  contents.value = data.contents || []
+  project.value = data
+  contents.value = data.items || []
   backlinks.value = data.backlinks || []
-  locked.value = false
-  if (data.redirected) await navigate(data.project.link_url + route.search + window.location.hash, { replace: true, bypassGuard: true })
-  document.title = `${data.project.title} — new origami.`
+  locked.value = Boolean(data.locked)
+  if (locked.value) return
+  document.title = `${data.title} — new origami.`
   const hash = decodeURIComponent(window.location.hash || '')
-  if (hash.startsWith('#image-')) {
-    const id = hash.slice('#image-'.length)
-    const index = images.value.findIndex((image) => String(image.id) === id)
+  const requested = hash.startsWith('#image-') ? hash.slice('#image-'.length) : new URLSearchParams(route.search).get('image')
+  if (requested) {
+    const index = images.value.findIndex((image) => String(image.id) === requested)
     if (index >= 0) { slide.value = index; queueMicrotask(() => openAt(index)) }
   }
   preload(slide.value)
@@ -254,19 +227,12 @@ async function applyProjectData(data) {
 
 async function load() {
   try {
-    const suffix = reviewQuery.value ? `?review=${encodeURIComponent(reviewQuery.value)}` : ''
-    const listingPromise = api(`/api/projects?limit=100${session.authenticated ? '&admin=1' : ''}`)
-    try {
-      const data = await api(`${apiBase}/${encodeURIComponent(slug)}${suffix}`, { cache: 'no-store' })
-      await applyProjectData(data)
-    } catch (caught) {
-      if (caught.status === 423 && caught.data?.project) {
-        project.value = caught.data.project
-        locked.value = true
-      } else throw caught
+    const previewing = session.authenticated && new URLSearchParams(route.search).get('preview') === '1'
+    await applyProjectData(previewing ? await owner.preview(slug) : await witness.node(slug, reviewQuery.value))
+    if (!articleRoute && project.value?.type === 'Article') {
+      // Articles live under /articles; keep old links working.
+      await navigate(`/articles/${project.value.resource_name}${route.search}${window.location.hash}`, { replace: true, bypassGuard: true })
     }
-    const listing = await listingPromise
-    projectIndex.value = listing.projects || []
   } catch (caught) {
     error.value = caught.status === 404 ? 'not found' : caught.message
   } finally { loading.value = false }
@@ -275,8 +241,8 @@ async function unlock() {
   unlocking.value = true
   error.value = ''
   try {
-    const data = await api(`${apiBase}/${encodeURIComponent(slug)}/unlock`, { method: 'POST', body: JSON.stringify({ password: password.value }) })
-    await applyProjectData(data)
+    await witness.unlock(slug, password.value)
+    await applyProjectData(await witness.node(slug, reviewQuery.value))
     password.value = ''
   } catch (caught) { error.value = caught.message }
   finally { unlocking.value = false }
@@ -305,7 +271,7 @@ function openCover() {
 async function validateReviewAccess() {
   if (!reviewQuery.value || !project.value || session.authenticated) return
   try {
-    await api(`${apiBase}/${encodeURIComponent(slug)}?review=${encodeURIComponent(reviewQuery.value)}`, { cache: 'no-store' })
+    await witness.node(slug, reviewQuery.value)
   } catch {
     project.value = null
     locked.value = false
@@ -401,7 +367,7 @@ onBeforeUnmount(() => {
             <span v-else class="application-launch-button is-disabled">application unavailable</span>
           </div>
         </div>
-        <article class="reading-copy application-copy"><div class="markdown-body" v-html="renderMarkdown(project.text, { images })"></div></article>
+        <article class="reading-copy application-copy"><div class="markdown-body" v-html="renderMarkdown(project.text, { images, references: project.references })"></div></article>
       </section>
 
       <div v-else-if="!photographicReading" class="article-reading-layout" :class="{ 'without-toc': !textualReading || !tableOfContents.length, 'article-reading-layout--reader': readerReading }">
@@ -411,14 +377,14 @@ onBeforeUnmount(() => {
             <button v-if="coverItem && !coverReferencedInline" class="thumbnail-button" :class="readerReading ? 'article-reader-cover-button' : 'cover-float'" type="button" @click="openCover">
               <img :src="imageURL(coverItem)" :srcset="coverItem.srcset || undefined" :alt="coverItem.alt_text || coverItem.title || project.title" :style="focalStyle(coverItem)"><span v-if="coverItem.animated" class="animated-media-badge">animated</span>
             </button>
-            <div class="markdown-body" @click="handleArticleMediaClick" v-html="renderMarkdown(renderedText, { images })"></div>
+            <div class="markdown-body" @click="handleArticleMediaClick" v-html="renderMarkdown(renderedText, { images, references: project.references })"></div>
           </article>
           <nav v-if="pagedArticle" class="article-pagination" aria-label="Article pages"><button type="button" :disabled="currentPage <= 1" @click="goToPage(currentPage - 1)">← previous page</button><span>{{ currentPage }} / {{ articlePages.length }}</span><button type="button" :disabled="currentPage >= articlePages.length" @click="goToPage(currentPage + 1)">next page →</button></nav>
         </div>
       </div>
 
       <article v-if="photographicReading && project.text?.trim()" class="photographic-intro">
-        <div class="markdown-body" v-html="renderMarkdown(project.text, { images })"></div>
+        <div class="markdown-body" v-html="renderMarkdown(project.text, { images, references: project.references })"></div>
       </article>
 
       <nav v-if="photographicReading && imageCount && photographicNavigationViews.length > 1" class="photographic-view-switcher" aria-label="Photographic views">
@@ -479,12 +445,11 @@ onBeforeUnmount(() => {
 
       <ProjectAssets v-if="project.type !== 'Artifact'" :assets="projectAssets" :review="reviewQuery" />
       <p v-if="session.authenticated && project.working_changes" class="working-copy-notice">A published revision remains live; this page shows the working copy.</p>
-      <p v-if="session.authenticated && photographicReading && project.images?.length" class="project-contact-sheet">contact sheet / <button type="button" class="link-button" @click="contactSheetWorkstationOpen = true">workstation</button></p>
       <nav v-if="previous || nextProject" class="project-sequence" aria-label="Project sequence">
-        <a v-if="previous" :href="previous.link_url" @click="routeClick($event, previous.link_url)">← {{ previous.title }}</a><span v-else></span>
-        <a v-if="nextProject" :href="nextProject.link_url" @click="routeClick($event, nextProject.link_url)">{{ nextProject.title }} →</a>
+        <template v-if="previous"><span v-if="previous.hidden" class="hidden-node" title="something is here">← ◌</span><a v-else :href="previous.link_url" @click="routeClick($event, previous.link_url)">← {{ previous.title }}</a></template><span v-else></span>
+        <template v-if="nextProject"><span v-if="nextProject.hidden" class="hidden-node" title="something is here">◌ →</span><a v-else :href="nextProject.link_url" @click="routeClick($event, nextProject.link_url)">{{ nextProject.title }} →</a></template>
       </nav>
-      <aside v-if="related.length" class="related-projects"><h2>related</h2><a v-for="item in related" :key="item.id" :href="item.link_url" @click="routeClick($event, item.link_url)">{{ item.title }}</a></aside>
+      <aside v-if="related.length" class="related-projects"><h2>related</h2><template v-for="(item, index) in related" :key="item.id || `hidden-${index}`"><span v-if="item.hidden" class="hidden-node" title="something is here">◌</span><a v-else :href="item.link_url" @click="routeClick($event, item.link_url)">{{ item.title }}<small v-if="item._label"> · {{ item._label }}</small></a></template></aside>
       <aside v-if="backlinks.length" class="related-projects backlinks"><h2>referenced by</h2><a v-for="item in backlinks" :key="item.id" :href="item.link_url" @click="routeClick($event, item.link_url)">{{ item.title }}</a></aside>
     </template>
     <section v-else class="empty-state">
@@ -492,6 +457,5 @@ onBeforeUnmount(() => {
       <p v-if="error && error !== 'not found'">{{ error }}</p><a class="primary-button" :href="resourceBase" @click="routeClick($event, resourceBase)">browse {{ articleRoute ? 'articles' : 'projects' }}</a>
     </section>
     <AssetViewer :asset="assetViewer" :review="reviewQuery" @close="assetViewer = null" />
-    <ContactSheetWorkstation v-if="contactSheetWorkstationOpen && project && photographicReading" :project-slug="slug" :project-title="project.title" @close="contactSheetWorkstationOpen = false" />
   </section>
 </template>

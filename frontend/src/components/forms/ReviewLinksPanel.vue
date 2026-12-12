@@ -39,11 +39,9 @@ async function createReviewLink() {
   emit('error', '')
   latestReviewURL.value = ''
   try {
-    const payload = {
-      label: reviewLabel.value,
-      expires_in: reviewExpiresUnit.value === 'never' ? 0 : Number(reviewExpiresValue.value) || 1,
-      expires_unit: reviewExpiresUnit.value,
-    }
+    const amount = Math.max(1, Number(reviewExpiresValue.value) || 1)
+    const days = { hours: Math.ceil(amount / 24), days: amount, weeks: amount * 7, months: amount * 30, never: 365 }[reviewExpiresUnit.value] || amount
+    const payload = { label: reviewLabel.value, days: Math.min(365, Math.max(1, days)) }
     const data = await api(`${props.apiBase}/review-links`, { method: 'POST', body: JSON.stringify(payload) })
     latestReviewURL.value = new URL(data.url, window.location.origin).href
     reviewLabel.value = ''
@@ -81,7 +79,7 @@ watch(() => props.apiBase, () => { latestReviewURL.value = ''; void load() }, { 
         <div>
           <strong>{{ link.label || `review ${link.id}` }}</strong>
           <small>created {{ formatReviewDate(link.created_at) }}<template v-if="validReviewDate(link.expires_at)"> · expires {{ formatReviewDate(link.expires_at) }}</template><template v-else> · no expiration</template></small>
-          <small v-if="validReviewDate(link.last_used)">last used {{ formatReviewDate(link.last_used) }}</small>
+          <small v-if="validReviewDate(link.last_used_at)">last used {{ formatReviewDate(link.last_used_at) }}</small>
         </div>
         <span>{{ reviewLinkState(link) }}</span>
         <button v-if="reviewLinkState(link) === 'active'" type="button" @click="revokeReviewLink(link)">revoke</button>

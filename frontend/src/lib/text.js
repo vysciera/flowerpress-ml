@@ -23,12 +23,17 @@ function splitCells(line) {
   return trimmed.split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, '|').trim())
 }
 
-function preprocessInternalLinks(value) {
-  return String(value || '').replace(/\[\[project:([^\]|]+)(?:\|([^\]]+))?\]\]/gi, (_match, target, label) => {
+export function preprocessInternalLinks(value, references = null) {
+  return String(value || '').replace(/\[\[(project|article|exhibition|artifact|application|node):([^\]|]+)(?:\|([^\]]+))?\]\]/gi, (_match, kind, target, label) => {
     const cleanTarget = String(target).trim()
     if (!/[a-z]/i.test(cleanTarget) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(cleanTarget)) return _match
-    const href = `/projects/${encodeURIComponent(cleanTarget)}`
-    return `[${String(label || cleanTarget).trim()}](${href})`
+    const resolved = references?.[cleanTarget]
+    const text = String(label || resolved?.title || cleanTarget).trim()
+    // The membrane: a reference to something hidden keeps its words, not its link.
+    if (references && (!resolved || resolved.hidden)) return text
+    const fallback = kind.toLowerCase() === 'exhibition' ? '/exhibitions/' : (kind.toLowerCase() === 'article' ? '/articles/' : '/projects/')
+    const href = resolved?.url || `${fallback}${encodeURIComponent(cleanTarget)}`
+    return `[${text}](${href})`
   }).replace(/\[\[image:([^\]|]+)(?:\|([^\]]+))?\]\]/gi, (_match, target, label) => {
     const cleanTarget = String(target).trim()
     return `[${String(label || cleanTarget).trim()}](#image-${encodeURIComponent(cleanTarget)})`
@@ -255,7 +260,7 @@ function renderBlocks(lines, footnotes, headingCounts, options = {}) {
 }
 
 export function renderMarkdown(value, options = {}) {
-  const source = preprocessInternalLinks(String(value || '')).replace(/\r\n?/g, '\n')
+  const source = preprocessInternalLinks(String(value || ''), options.references || null).replace(/\r\n?/g, '\n')
   const footnotes = {}
   const lines = []
   source.split('\n').forEach((line) => {

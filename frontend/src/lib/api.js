@@ -26,7 +26,7 @@ export async function api(path, options = {}) {
   const showBusy = busy === true || (busy !== false && mutation)
   const operationID = showBusy ? beginOperation(busyMessage) : 0
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
-    request.headers.set('X-CSRF-Token', cookie('neworigami_csrf'))
+    request.headers.set('X-CSRF-Token', cookie('flowerpress_csrf'))
   }
   if (request.body && !(request.body instanceof FormData) && !request.headers.has('Content-Type')) {
     request.headers.set('Content-Type', 'application/json')
@@ -68,7 +68,7 @@ export function apiUpload(path, { method = 'POST', body, onProgress, busyMessage
     const xhr = new XMLHttpRequest()
     xhr.open(method, path)
     xhr.withCredentials = true
-    xhr.setRequestHeader('X-CSRF-Token', cookie('neworigami_csrf'))
+    xhr.setRequestHeader('X-CSRF-Token', cookie('flowerpress_csrf'))
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {
         const value = Math.round((event.loaded / event.total) * 100)

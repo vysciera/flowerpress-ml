@@ -16,7 +16,8 @@ async function verify() {
   loading.value = true
   error.value = ''
   try {
-    await api('/api/password-reset/verify', { method: 'POST', body: JSON.stringify({ username: form.username, recovery_key: form.recovery_key }) })
+    // The key is checked together with the new password, in one step.
+    if (!form.username || !form.recovery_key) throw new Error('enter your username and recovery key')
     step.value = 2
   } catch (caught) {
     error.value = caught.message
@@ -28,10 +29,10 @@ async function reset() {
   loading.value = true
   error.value = ''
   try {
-    const data = await api('/api/password-reset', { method: 'POST', body: JSON.stringify(form) })
+    const data = await api('/api/recover', { method: 'POST', body: JSON.stringify({ username: form.username, recovery_key: form.recovery_key, password: form.password, password_confirmation: form.password_confirmation }) })
     newKey.value = data.recovery_key
     step.value = 3
-    setUser(null)
+    setUser(data.owner)
   } catch (caught) {
     error.value = caught.message
   } finally {

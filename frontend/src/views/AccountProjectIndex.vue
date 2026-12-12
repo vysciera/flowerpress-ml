@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
-import { api } from '../lib/api.js'
+import { owner, ownerProject } from '../lib/flowerpress.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { projectPublicationLabel } from '../lib/resources.js'
 import { route, routeClick } from '../state/router.js'
@@ -52,15 +52,14 @@ const description = computed(() => {
 async function load() {
   loading.value = true
   error.value = ''
-  const filters = new URLSearchParams({ admin: '1', limit: '100' })
-  if (publicationFilter.value.lifecycle) filters.set('lifecycle', publicationFilter.value.lifecycle)
-  if (publicationFilter.value.visibility) filters.set('visibility', publicationFilter.value.visibility)
-  if (publicationFilter.value.scheduled) filters.set('scheduled', publicationFilter.value.scheduled)
-  if (!articleOnly.value) filters.set('type', 'Document,Photographic,Artifact,Application')
-  const endpoint = articleOnly.value ? '/api/articles' : '/api/projects'
+  const f = publicationFilter.value
   try {
-    const data = await api(`${endpoint}?${filters.toString()}`)
-    projects.value = data.projects || []
+    const nodes = await owner.list(f.lifecycle ? { lifecycle: f.lifecycle } : {})
+    projects.value = nodes
+      .filter((n) => (articleOnly.value ? n.kind === 'article' : ['project', 'artifact', 'application'].includes(n.kind)))
+      .filter((n) => !f.visibility || n.visibility === f.visibility)
+      .filter((n) => !f.scheduled || String(Boolean(n.scheduled)) === f.scheduled)
+      .map(ownerProject)
   } catch (caught) {
     error.value = caught.message
   } finally {

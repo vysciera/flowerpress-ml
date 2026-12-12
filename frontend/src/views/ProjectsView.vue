@@ -4,6 +4,7 @@ import EmptyProjectState from '../components/EmptyProjectState.vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import ProjectResourceActions from '../components/ProjectResourceActions.vue'
 import { api } from '../lib/api.js'
+import { adaptSummary, witness } from '../lib/flowerpress.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { renderMarkdown } from '../lib/text.js'
 import { openLightbox } from '../state/lightbox.js'
@@ -50,27 +51,28 @@ const groupedProjects = computed(() => {
     .map(([type, items]) => ({ type, items }))
 })
 
+const PER_PAGE = 8
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [data, settingsData] = await Promise.all([
-      api(`/api/projects?type=Document,Photographic,Artifact,Application&page=${page.value}&limit=8`),
-      api('/api/settings'),
+    const [lists, site] = await Promise.all([
+      Promise.all(['project', 'artifact', 'application'].map((kind) => witness.nodes(kind))),
+      witness.site(),
     ])
-    projects.value = data.projects
-    pages.value = data.pages
-    total.value = Number(data.total) || projects.value.length
-    featured.value = (settingsData.featured_projects || []).filter((project) => project.type !== 'Article')
-    featuredIntro.value = settingsData.settings?.intro || ''
-    layout.value = settingsData.settings?.project_index_layout || 'classic'
+    const all = lists.flat()
+    total.value = all.length
+    pages.value = Math.max(1, Math.ceil(all.length / PER_PAGE))
+    projects.value = all.slice((page.value - 1) * PER_PAGE, page.value * PER_PAGE)
+    featured.value = (site.featured || []).map(adaptSummary).filter((project) => project.type !== 'Article')
+    featuredIntro.value = site.intro || ''
+    layout.value = site.project_layout || 'classic'
   } catch (caught) {
     error.value = caught.message
   } finally {
     loading.value = false
   }
 }
-
 async function setLayout(value) {
   if (!session.authenticated || value === layout.value || layoutSaving.value) return
   const previous = layout.value
@@ -78,11 +80,9 @@ async function setLayout(value) {
   layoutSaving.value = true
   error.value = ''
   try {
-    const data = await api('/api/account/settings/project-index-layout', {
-      method: 'PUT',
-      body: JSON.stringify({ layout: value }),
-    })
-    layout.value = data.layout || value
+    const site = await api('/api/settings/site')
+    const data = await api('/api/settings/site', { method: 'PUT', body: JSON.stringify({ ...site, project_layout: value }) })
+    layout.value = data.project_layout || value
   } catch (caught) {
     layout.value = previous
     error.value = caught.message

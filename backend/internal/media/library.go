@@ -199,6 +199,8 @@ func Sniff(head []byte, name string) (mime, ext string) {
 		return "image/png", "png"
 	case has(0, "GIF87a"), has(0, "GIF89a"):
 		return "image/gif", "gif"
+	case has(0, "\x00\x00\x01\x00") && strings.EqualFold(filepath.Ext(name), ".ico"):
+		return "image/x-icon", "ico"
 	case has(0, "RIFF") && has(8, "WEBP"):
 		return "image/webp", "webp"
 	case has(0, "RIFF") && has(8, "WAVE"):

@@ -35,8 +35,9 @@ function humanBytes(value) {
 }
 async function submit() {
   error.value = ''; loading.value = true
-  const body = new FormData(); Object.entries(form).forEach(([key, value]) => body.append(key, String(value)))
-  try { const data = await api('/api/register', { method: 'POST', body }); setUser(data.user); recovery.value = data.recovery_key; stage.value = 'recovery' }
+  if (!form.license_accepted) { error.value = 'accept the license to continue'; loading.value = false; return }
+  const body = JSON.stringify({ setup_token: form.setup_token, username: form.username, password: form.password, password_confirmation: form.password_confirmation, site_title: profile.site_title })
+  try { const data = await api('/api/setup', { method: 'POST', body }); setUser(data.owner); recovery.value = data.recovery_key; stage.value = 'recovery' }
   catch (caught) { error.value = caught.message }
   finally { loading.value = false }
 }
@@ -57,14 +58,28 @@ function chooseAvatar(event) {
 async function saveProfile() {
   error.value = ''; loading.value = true
   try {
-    await api('/api/account/settings/site', { method: 'PUT', body: JSON.stringify({ site_title: profile.site_title, intro: profile.intro, featured_project_ids: [] }), busy: true })
-    if (avatar.value) { const body = new FormData(); body.append('photo', avatar.value); await apiUpload('/api/account/photo', { body }) }
-    if (favicon.value) { const body = new FormData(); body.append('favicon', favicon.value); await apiUpload('/api/account/favicon', { body }) }
-    const data = await api('/api/account/deployment'); deployment.value = data.deployment; readiness.value = data.readiness; stage.value = 'environment'
+    const site = await api('/api/settings/site')
+    const upload = async (file) => { const body = new FormData(); body.append('file', file); return (await apiUpload('/api/materials', { body })).uploads[0].material.sha }
+    const next = { ...site, title: profile.site_title || site.title, intro: profile.intro }
+    if (favicon.value) next.favicon = await upload(favicon.value)
+    await api('/api/settings/site', { method: 'PUT', body: JSON.stringify(next), busy: true })
+    if (avatar.value) await api('/api/account', { method: 'PUT', body: JSON.stringify({ avatar: await upload(avatar.value) }) })
+    await refreshEnvironment(); stage.value = 'environment'
   } catch (caught) { error.value = caught.message }
   finally { loading.value = false }
 }
-async function refreshEnvironment() { try { const data = await api('/api/account/deployment'); deployment.value = data.deployment; readiness.value = data.readiness } catch (caught) { error.value = caught.message } }
+async function refreshEnvironment() {
+  try {
+    const health = await api('/api/health/archive')
+    deployment.value = { database_integrity: health.database, image_processor: health.tools?.imagemagick ? 'go + imagemagick' : 'go (jpeg, png, gif)', audio_processor: health.tools?.ffmpeg ? 'ffmpeg' : 'none (wav/flac playback copies unavailable)', available_disk_bytes: 0 }
+    const checks = [
+      { name: 'database', status: health.database === 'ok' ? 'ready' : 'attention', detail: health.database },
+      { name: 'images', status: 'ready', detail: health.tools?.imagemagick ? 'JPEG, PNG and GIF in Go; WebP through ImageMagick' : 'JPEG, PNG and GIF in Go; install ImageMagick for WebP' },
+      { name: 'audio', status: health.tools?.ffmpeg ? 'ready' : 'attention', detail: health.tools?.ffmpeg ? 'WAV and FLAC get MP3 playback copies' : 'install ffmpeg for WAV and FLAC playback copies' },
+    ]
+    readiness.value = { status: checks.every((check) => check.status === 'ready') ? 'ready' : 'attention', checks }
+  } catch (caught) { error.value = caught.message }
+}
 
 async function importArchive(event) {
   const file = event.target.files?.[0]
@@ -77,21 +92,9 @@ async function importArchive(event) {
     danger: true,
   })
   if (!confirmed) return
-  const body = new FormData()
-  body.append('archive', file)
-  restoring.value = true
-  restoreProgress.value = 0
-  restoreMessage.value = ''
-  error.value = ''
-  try {
-    const result = await apiUpload('/api/account/restore', { body, onProgress: (value) => { restoreProgress.value = value } })
-    restoreMessage.value = result.message || 'Site archive imported, verified, and repaired.'
-    await refreshEnvironment()
-  } catch (caught) {
-    error.value = caught.message
-  } finally {
-    restoring.value = false
-  }
+  // Archives are restored offline with `neworigami restore-backup`.
+  error.value = 'importing an archive here is not available in this version; restore a backup with neworigami restore-backup while the server is stopped'
+  void file
 }
 
 onBeforeUnmount(() => {

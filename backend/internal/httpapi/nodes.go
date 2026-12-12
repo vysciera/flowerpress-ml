@@ -111,6 +111,10 @@ type ownerSummary struct {
 	Cover          *WImage   `json:"cover,omitempty"`
 	URL            string    `json:"url,omitempty"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	// Photographs only: their material and default caption and alt text.
+	SHA     string `json:"sha,omitempty"`
+	Caption string `json:"caption,omitempty"`
+	Alt     string `json:"alt,omitempty"`
 }
 
 func (s *Server) ownerSummary(n store.Node) ownerSummary {
@@ -120,6 +124,10 @@ func (s *Server) ownerSummary(n store.Node) ownerSummary {
 	cover := n.Cover
 	if n.Kind == "photograph" {
 		cover = n.ID
+		out.Caption, out.Alt = n.Attributes.Caption, n.Attributes.Alt
+		if links, err := s.store.Links(n.ID); err == nil && len(links) > 0 {
+			out.SHA = links[0].SHA
+		}
 	}
 	if cover != "" {
 		if p, err := s.store.GetNode(cover); err == nil {
@@ -418,6 +426,14 @@ func (s *Server) createReviewLink(w http.ResponseWriter, r *http.Request) (any, 
 	s.store.Audit("review.create", n.ID, in.Label, s.clientIP(r))
 	url := s.cfg.BaseURL + routeFor(n) + "?review=" + token
 	return created{map[string]any{"review_link": link, "url": url, "token": token}}, nil
+}
+
+func (s *Server) listReviewLinks(w http.ResponseWriter, r *http.Request) (any, error) {
+	links, err := s.store.ReviewLinks(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"review_links": links}, nil
 }
 
 func (s *Server) revokeReviewLink(w http.ResponseWriter, r *http.Request) (any, error) {

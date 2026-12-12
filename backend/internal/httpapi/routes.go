@@ -51,6 +51,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/nodes/{id}/revisions", s.owner(s.listRevisions))
 	m.HandleFunc("GET /api/nodes/{id}/revisions/{n}", s.owner(s.getRevision))
 	m.HandleFunc("POST /api/nodes/{id}/revisions/{n}/restore", s.owner(s.restoreRevision))
+	m.HandleFunc("GET /api/nodes/{id}/review-links", s.owner(s.listReviewLinks))
 	m.HandleFunc("POST /api/nodes/{id}/review-links", s.owner(s.createReviewLink))
 	m.HandleFunc("DELETE /api/nodes/{id}/review-links/{link}", s.owner(s.revokeReviewLink))
 	m.HandleFunc("GET /api/edges", s.owner(s.listEdges))

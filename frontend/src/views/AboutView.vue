@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { api } from '../lib/api.js'
+import { adaptImage, witness } from '../lib/flowerpress.js'
 import { renderMarkdown } from '../lib/text.js'
 import { openLightbox } from '../state/lightbox.js'
 import { routeClick } from '../state/router.js'
@@ -13,7 +13,8 @@ const displayURL = (url) => String(url || '').replace(/^mailto:/, '')
 
 onMounted(async () => {
   try {
-    about.value = (await api('/api/about')).about
+    const data = await witness.about()
+    about.value = { ...data, contact_links: data.links || [], image_display_size: data.image_size || 'medium', image: adaptImage(data.image), image_url: data.image?.url || '' }
   } catch (caught) {
     error.value = caught.message
   } finally {
@@ -38,7 +39,7 @@ function openAboutImage() {
         <button v-if="about.image?.url || about.image_url" id="image-about" class="thumbnail-button about-image about-image--lead" :class="`about-image--${about.image_display_size || 'large'}`" type="button" @click="openAboutImage">
           <img :src="about.image?.url || about.image_url" :srcset="about.image?.srcset || undefined" :alt="about.image?.alt_text || about.image?.title || 'About flowerpress'">
         </button>
-        <div class="markdown-body" v-html="renderMarkdown(about.text)"></div>
+        <div class="markdown-body" v-html="renderMarkdown(about.text, { references: about.references })"></div>
         <section v-if="about.contact_links?.length" class="contacts">
           <h2>contact</h2>
           <p v-for="link in about.contact_links" :key="link.label + link.url">

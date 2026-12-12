@@ -65,9 +65,9 @@ function loadForm(value) {
 async function load() {
   error.value = ''
   try {
-    const result = await api('/api/account/scroll-laboratory')
+    const result = await api('/api/settings/listening')
     data.value = result || {}
-    loadForm(result?.laboratory)
+    loadForm(result?.settings?.laboratory)
   } catch (caught) {
     error.value = caught.message
   }
@@ -78,9 +78,9 @@ async function save() {
   error.value = ''
   message.value = ''
   try {
-    const result = await api('/api/account/scroll-laboratory', { method: 'PUT', body: JSON.stringify(normalizeLaboratory(form)), successMessage: 'setting saved' })
-    loadForm(result.laboratory)
-    message.value = result.message
+    const current = (await api('/api/settings/listening')).settings
+    const result = await api('/api/settings/listening', { method: 'PUT', body: JSON.stringify({ ...current, laboratory: normalizeLaboratory(form) }), successMessage: 'setting saved' })
+    loadForm(result.settings?.laboratory)
     window.dispatchEvent(new Event('listening-updated'))
   } catch (caught) {
     error.value = caught.message

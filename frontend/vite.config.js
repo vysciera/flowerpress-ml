@@ -12,7 +12,7 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       proxy: {
         '/api': backendTarget,
-        '/uploads': backendTarget,
+        '/m': backendTarget,
         '/robots.txt': backendTarget,
         '/sitemap.xml': backendTarget,
         '/feed.xml': backendTarget,

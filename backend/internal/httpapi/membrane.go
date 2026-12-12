@@ -193,6 +193,8 @@ func routeFor(n store.Node) string {
 	switch n.Kind {
 	case "exhibition":
 		return "/exhibitions/" + name
+	case "article":
+		return "/articles/" + name
 	case "photograph":
 		return ""
 	default:

@@ -4,6 +4,7 @@ import { api } from '../lib/api.js'
 import { alternatingSegments, composeLine, formattedTrack, normalizeLaboratory, trainLine, transmissionStyle } from '../lib/transmission.js'
 import { navigate, route, routeClick } from '../state/router.js'
 import { session, setUser } from '../state/session.js'
+import { owner, witness } from '../lib/flowerpress.js'
 
 const greetings = [
   "hello from flowerpress!!! (˶˃ ᵕ ˂˶) .ᐟ.ᐟ",
@@ -186,8 +187,14 @@ function resetTransmissionPosition() {
 
 async function refreshListening() {
   try {
-    const data = await api('/api/listening')
-    const raw = data.transmission || (data.listening ? { tracks: [data.listening], motds: [], laboratory: {} } : null)
+    const data = await witness.listening()
+    const raw = data.visible ? {
+      mode: data.mode,
+      tracks: (data.tracks || []).map((t) => ({ track_name: t.track, artist: t.artist, album: t.album || '', lastfm_url: t.url, rank: t.rank || 0 })),
+      motds: data.motds || [],
+      laboratory: data.laboratory || {},
+      profile_url: data.profile_url || '',
+    } : null
     if (!raw) {
       transmission.value = null
       clearTimers()
@@ -206,11 +213,10 @@ async function refreshListening() {
 
 async function refreshNavigation() {
   const request = ++navigationRequest
-  const [exhibitionsResult, aboutResult] = await Promise.allSettled([api('/api/exhibitions'), api('/api/about')])
+  const [exhibitionsResult, aboutResult] = await Promise.allSettled([witness.nodes('exhibition'), witness.about()])
   if (request !== navigationRequest) return
-  hasPublishedExhibitions.value = exhibitionsResult.status === 'fulfilled' && Boolean(exhibitionsResult.value.exhibitions?.length)
-  if (aboutResult.status === 'fulfilled') aboutVisibility.value = aboutResult.value.about?.visibility || 'public'
-  else aboutVisibility.value = session.authenticated ? 'private' : 'private'
+  hasPublishedExhibitions.value = exhibitionsResult.status === 'fulfilled' && exhibitionsResult.value.length > 0
+  aboutVisibility.value = aboutResult.status === 'fulfilled' ? 'public' : 'private'
 }
 
 async function refreshOwnerStats() {
@@ -219,8 +225,17 @@ async function refreshOwnerStats() {
     return
   }
   try {
-    const data = await api('/api/account', { cache: 'no-store' })
-    ownerStats.value = data.stats || {}
+    const nodes = await owner.list()
+    const stats = {}
+    const bump = (key) => { stats[key] = (stats[key] || 0) + 1 }
+    for (const n of nodes) {
+      const prefix = n.kind === 'article' ? 'article_' : n.kind === 'exhibition' ? 'exhibition_' : n.kind === 'photograph' ? null : 'project_'
+      if (!prefix) continue
+      if (n.lifecycle === 'draft') bump(n.scheduled ? `${prefix}scheduled` : `${prefix}drafts`)
+      if (n.lifecycle === 'archived') bump(`${prefix}archived`)
+      if (n.lifecycle === 'published' && n.visibility !== 'public') bump(`${prefix}${n.visibility}`)
+    }
+    ownerStats.value = stats
   } catch {
     ownerStats.value = null
   }

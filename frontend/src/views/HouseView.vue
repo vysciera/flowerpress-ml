@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import HouseDashboard from '../components/house/HouseDashboard.vue'
 import HouseGraph from '../components/house/HouseGraph.vue'
 import { api } from '../lib/api.js'
+import { buildHouse } from '../lib/flowerpress.js'
 import { cloneHouseValue, defaultOrbitGlobals, layoutHouseTopology, normalizeOrbitGlobals, normalizeOrbitSetting } from '../lib/house-orbits.js'
 import { navigate } from '../state/router.js'
 import { session } from '../state/session.js'
@@ -33,14 +34,12 @@ function ingestResponse(data) {
   persistedOrbitSettings.value = cloneHouseValue(orbitSettings.value)
 }
 
+let houseSettings = {}
 async function load() {
   try {
-    let data
-    if (session.authenticated) {
-      try { data = await api('/api/account/house', { cache: 'no-store' }) }
-      catch { data = await api('/api/house', { cache: 'no-store' }) }
-    } else data = await api('/api/house', { cache: 'no-store' })
-    ingestResponse(data)
+    const data = await api('/api/w/house', { cache: 'no-store' })
+    houseSettings = session.authenticated ? await api('/api/settings/house', { cache: 'no-store' }).catch(() => data.settings || {}) : (data.settings || {})
+    ingestResponse(buildHouse(data, houseSettings, session.site?.title || 'flowerpress'))
   } catch (caught) {
     error.value = caught.message
   } finally {
@@ -63,16 +62,23 @@ async function saveHousePayload(payload, message) {
   dashboardSaving.value = true
   dashboardMessage.value = ''
   try {
-    const data = await api('/api/account/house', {
-      method: 'PUT',
-      body: JSON.stringify({
-        node: payload.node || null,
-        edges: payload.edges || [],
-        orbit_globals: { ...orbitGlobals, initialized: true },
-        orbits: orbitSettings.value.map((setting) => ({ ...setting })),
-      }),
-    })
-    ingestResponse(data)
+    const next = { ...houseSettings, orbit_globals: { ...orbitGlobals, initialized: true }, orbits: orbitSettings.value.map((setting) => ({ ...setting })) }
+    if (payload.node) {
+      const { node_id: nodeID, ...card } = payload.node
+      if (nodeID === 'flowerpress') next.flowerpress = { description: card.description, date: card.date }
+      else next.cards = { ...(next.cards || {}), [nodeID]: card }
+    }
+    if (payload.edges?.length) {
+      const hidden = new Set(next.hidden_edges || [])
+      for (const edge of payload.edges) {
+        if (!edge.edge_id) continue
+        if (edge.hidden) hidden.add(edge.edge_id)
+        else hidden.delete(edge.edge_id)
+      }
+      next.hidden_edges = [...hidden]
+    }
+    houseSettings = await api('/api/settings/house', { method: 'PUT', body: JSON.stringify(next) })
+    ingestResponse(buildHouse(await api('/api/w/house', { cache: 'no-store' }), houseSettings, session.site?.title || 'flowerpress'))
     dashboardMessage.value = message
   } catch (caught) {
     dashboardMessage.value = caught.message

@@ -17,7 +17,7 @@ async function submit() {
   error.value = ''
   try {
     const data = await api('/api/login', { method: 'POST', body: JSON.stringify(form) })
-    setUser(data.user)
+    setUser(data.owner)
     await navigate(decodeURIComponent(query('redirect', '/account')), { replace: true, bypassGuard: true })
   } catch (caught) {
     error.value = caught.message

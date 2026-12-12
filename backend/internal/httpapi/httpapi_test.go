@@ -380,7 +380,7 @@ func TestEdgesPlaceholdersBacklinksAndHouse(t *testing.T) {
 		t.Fatalf("the placeholder must reveal only that something is there: %v", placeholder)
 	}
 	refs := page["references"].(map[string]any)
-	if refs["beta"].(map[string]any)["url"] != "/projects/beta" || refs["secret"].(map[string]any)["hidden"] != true {
+	if refs["beta"].(map[string]any)["url"] != "/articles/beta" || refs["secret"].(map[string]any)["hidden"] != true {
 		t.Fatalf("references %v", refs)
 	}
 	beta := h.public.json("GET", "/api/w/nodes/beta", nil, 200)

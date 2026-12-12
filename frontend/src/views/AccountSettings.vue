@@ -27,9 +27,9 @@ function resetMessages() {
 }
 async function loadRevisionRetention() {
   try {
-    const data = await api('/api/account/revision-retention')
-    revisionRetentionDays.value = Number(data.days) || 0
-    revisionMaxPerResource.value = Number(data.max_per_resource) || 50
+    // Each resource keeps its newest 100 revisions and the published one.
+    revisionRetentionDays.value = 0
+    revisionMaxPerResource.value = 100
   } catch (caught) {
     error.value = caught.message
   }
@@ -37,14 +37,8 @@ async function loadRevisionRetention() {
 async function saveRevisionRetention() {
   resetMessages()
   try {
-    const days = Math.max(0, Math.min(3650, Math.trunc(Number(revisionRetentionDays.value) || 0)))
-    const data = await api('/api/account/revision-retention', {
-      method: 'PUT',
-      body: JSON.stringify({ days }),
-      successMessage: 'setting saved',
-    })
-    revisionRetentionDays.value = data.days
-    revisionMaxPerResource.value = data.max_per_resource || 50
+    message.value = 'revisions are kept by count (the newest 100 and the published one), not by age'
+    revisionRetentionDays.value = 0
   } catch (caught) {
     error.value = caught.message
   }
@@ -53,12 +47,12 @@ onMounted(loadRevisionRetention)
 async function updateUsername() {
   resetMessages()
   try {
-    const data = await api('/api/account/username', {
+    const data = await api('/api/account', {
       method: 'PUT',
       body: JSON.stringify({ username: username.value, current_password: forms.usernamePassword }),
       successMessage: 'username saved',
     })
-    setUser(data.user)
+    setUser(data.owner)
     forms.usernamePassword = ''
   } catch (caught) {
     error.value = caught.message
@@ -67,10 +61,11 @@ async function updateUsername() {
 async function updatePassword() {
   resetMessages()
   try {
-    await api('/api/account/password', {
+    if (forms.password !== forms.confirmation) throw new Error("the passwords don't match")
+    await api('/api/account', {
       method: 'PUT',
-      body: JSON.stringify({ current_password: forms.currentPassword, password: forms.password, password_confirmation: forms.confirmation }),
-      successMessage: 'password saved',
+      body: JSON.stringify({ current_password: forms.currentPassword, new_password: forms.password }),
+      successMessage: 'password saved; other browsers were signed out',
     })
     forms.currentPassword = ''
     forms.password = ''
@@ -89,9 +84,9 @@ async function regenerateRecoveryKey() {
   })
   if (!confirmed) return
   try {
-    const data = await api('/api/account/recovery-key', {
-      method: 'POST',
-      body: JSON.stringify({ current_password: forms.recoveryPassword }),
+    const data = await api('/api/account', {
+      method: 'PUT',
+      body: JSON.stringify({ current_password: forms.recoveryPassword, rotate_recovery_key: true }),
     })
     recovery.value = data.recovery_key
     forms.recoveryPassword = ''
@@ -100,35 +95,10 @@ async function regenerateRecoveryKey() {
   }
 }
 
-async function deleteProjects() {
+async function signOutEverywhere() {
   resetMessages()
-  const confirmed = await askConfirm({
-    title: 'Delete all projects?',
-    message: 'Every project and uploaded project image will be permanently deleted.',
-    confirmLabel: 'delete all',
-    danger: true,
-  })
-  if (!confirmed) return
   try {
-    await api('/api/account/projects', { method: 'DELETE', body: JSON.stringify({ current_password: forms.dangerPassword }) })
-    await navigate('/account', { bypassGuard: true })
-  } catch (caught) {
-    error.value = caught.message
-  }
-}
-async function deleteAccount() {
-  resetMessages()
-  const confirmed = await askConfirm({
-    title: 'Delete account?',
-    message: 'Your account and all associated projects will be permanently deleted.',
-    confirmLabel: 'delete account',
-    danger: true,
-  })
-  if (!confirmed) return
-  try {
-    await api('/api/account', { method: 'DELETE', body: JSON.stringify({ current_password: forms.dangerPassword }) })
-    setUser(null)
-    await navigate('/', { bypassGuard: true })
+    await api('/api/account', { method: 'PUT', body: JSON.stringify({ sign_out_everywhere: true }), successMessage: 'every other browser was signed out' })
   } catch (caught) {
     error.value = caught.message
   }
@@ -181,13 +151,9 @@ async function deleteAccount() {
         <p class="settings-note"><strong>0</strong> disables age-based deletion. Flowerpress still keeps at most the newest {{ revisionMaxPerResource }} revisions for each resource.</p>
       </section>
 
-      <section class="settings-panel settings-panel--wide danger-zone">
-        <header><span>05</span><div><h2>account data</h2><p>permanent deletion controls.</p></div></header>
-        <label>current password<input v-model="forms.dangerPassword" type="password" autocomplete="current-password"></label>
-        <div class="danger-actions">
-          <div><strong>projects</strong><p>delete every project and uploaded project image.</p><button class="danger-button" type="button" @click="deleteProjects">delete all projects</button></div>
-          <div><strong>account</strong><p>delete the account and all associated content.</p><button class="danger-button" type="button" @click="deleteAccount">delete account</button></div>
-        </div>
+      <section class="settings-panel settings-panel--wide">
+        <header><span>05</span><div><h2>sessions</h2><p>sign out every other browser.</p></div></header>
+        <div class="editor-actions"><button type="button" @click="signOutEverywhere">sign out everywhere else</button></div>
       </section>
     </div>
   </section>

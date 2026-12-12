@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { api } from '../lib/api.js'
+import { witnessExhibitions } from '../lib/flowerpress.js'
 import { renderMarkdown } from '../lib/text.js'
 import { routeClick } from '../state/router.js'
 import { session } from '../state/session.js'
@@ -9,7 +9,7 @@ const exhibitions = ref([])
 const error = ref('')
 
 onMounted(async () => {
-  try { exhibitions.value = (await api('/api/exhibitions')).exhibitions || [] }
+  try { exhibitions.value = await witnessExhibitions() }
   catch (caught) { error.value = caught.message }
 })
 

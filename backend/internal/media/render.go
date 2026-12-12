@@ -67,6 +67,8 @@ func (l *Library) Render(ctx context.Context, tools Tools, sha, mime string, ori
 		return nil, err
 	}
 	switch {
+	case mime == "image/x-icon":
+		return nil, nil // favicons are served as they are
 	case mime == "image/gif" && frames > 1:
 		return l.renderAnimated(src, sha)
 	case mime == "image/jpeg" || mime == "image/png" || mime == "image/gif":

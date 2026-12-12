@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
-import { api } from '../lib/api.js'
+import { owner, ownerProject } from '../lib/flowerpress.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { routeClick } from '../state/router.js'
 
@@ -11,8 +11,7 @@ const error = ref('')
 
 onMounted(async () => {
   try {
-    const data = await api('/api/projects?admin=1&lifecycle=draft&scheduled=false&limit=100')
-    drafts.value = data.projects
+    drafts.value = (await owner.list({ lifecycle: 'draft' })).filter((n) => n.kind !== 'photograph' && !n.scheduled).map(ownerProject)
   } catch (caught) {
     error.value = caught.message
   } finally {

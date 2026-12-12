@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
-import { api } from '../lib/api.js'
+import { adaptSummary, witness } from '../lib/flowerpress.js'
 import { renderMarkdown } from '../lib/text.js'
 import { openLightbox } from '../state/lightbox.js'
 import { query, route, routeClick } from '../state/router.js'
@@ -20,15 +20,12 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [data, settingsData] = await Promise.all([
-      api(`/api/articles?page=${page.value}&limit=10`),
-      api('/api/settings'),
-    ])
-    articles.value = data.projects || []
-    pages.value = data.pages || 1
-    total.value = Number(data.total) || articles.value.length
-    featured.value = (settingsData.featured_articles || []).filter((article) => article.type === 'Article')
-    featuredIntro.value = settingsData.settings?.article_intro || ''
+    const [all, site] = await Promise.all([witness.nodes('article'), witness.site()])
+    total.value = all.length
+    pages.value = Math.max(1, Math.ceil(all.length / 10))
+    articles.value = all.slice((page.value - 1) * 10, page.value * 10)
+    featured.value = (site.featured || []).map(adaptSummary).filter((article) => article.type === 'Article')
+    featuredIntro.value = site.article_intro || ''
   } catch (caught) {
     error.value = caught.message
   } finally {

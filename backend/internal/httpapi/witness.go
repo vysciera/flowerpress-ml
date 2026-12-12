@@ -90,6 +90,12 @@ type WItem struct {
 	Note    string   `json:"note,omitempty"`
 }
 
+// WStep places one contents entry: images[Index] or items[Index].
+type WStep struct {
+	Image *int `json:"image,omitempty"`
+	Item  *int `json:"item,omitempty"`
+}
+
 // WRelation is a graph edge seen from the node being viewed.
 type WRelation struct {
 	Kind      string   `json:"kind"`
@@ -106,6 +112,7 @@ type WNode struct {
 	Attributes   map[string]any   `json:"attributes,omitempty"`
 	Images       []WImage         `json:"images,omitempty"`
 	Items        []WItem          `json:"items,omitempty"`
+	Sequence     []WStep          `json:"sequence,omitempty"` // contents order across images and items
 	Assets       []WAsset         `json:"assets,omitempty"`
 	Relations    []WRelation      `json:"relations,omitempty"`
 	Backlinks    []WSummary       `json:"backlinks,omitempty"`
@@ -285,6 +292,7 @@ func (s *Server) node(n store.Node, v viewer) (WNode, error) {
 		if item.Visibility == "private" {
 			if target.Kind != "photograph" {
 				out.Items = append(out.Items, WItem{Node: WSummary{Hidden: true}})
+				out.Sequence = append(out.Sequence, WStep{Item: ptrInt(len(out.Items) - 1)})
 			}
 			continue
 		}
@@ -299,9 +307,11 @@ func (s *Server) node(n store.Node, v viewer) (WNode, error) {
 				img.Joined = false
 			}
 			out.Images = append(out.Images, img)
+			out.Sequence = append(out.Sequence, WStep{Image: ptrInt(len(out.Images) - 1)})
 			continue
 		}
 		out.Items = append(out.Items, WItem{Node: s.summary(target, v), Caption: ctx.Caption, Note: ctx.Note})
+		out.Sequence = append(out.Sequence, WStep{Item: ptrInt(len(out.Items) - 1)})
 	}
 	for _, l := range c.Links {
 		m, err := s.store.GetMaterial(l.SHA)
@@ -329,6 +339,8 @@ func (s *Server) node(n store.Node, v viewer) (WNode, error) {
 	}
 	return out, nil
 }
+
+func ptrInt(n int) *int { return &n }
 
 func (s *Server) asset(id, role string, m store.Material, ctx store.ItemContext) WAsset {
 	a := WAsset{ID: id, Role: role, Title: ctx.Title, Caption: ctx.Caption, Date: ctx.Date, MIME: m.MIME,

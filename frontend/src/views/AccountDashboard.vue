@@ -2,11 +2,12 @@
 import { onMounted, ref } from 'vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api, apiUpload } from '../lib/api.js'
+import { ownerDashboard, uploadMaterial } from '../lib/flowerpress.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { projectPublicationLabel } from '../lib/resources.js'
 import { askConfirm } from '../state/confirm.js'
 import { navigate, query, routeClick } from '../state/router.js'
-import { setUser } from '../state/session.js'
+import { session, setUser } from '../state/session.js'
 
 const data = ref(null)
 const loading = ref(true)
@@ -17,7 +18,7 @@ const message = ref('')
 
 async function load() {
   loading.value = true
-  try { data.value = await api('/api/account') }
+  try { data.value = await ownerDashboard(session) }
   catch (caught) { error.value = caught.message }
   finally { loading.value = false }
 }
@@ -34,14 +35,14 @@ async function uploadUserPhoto(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
   if (!file) return
-  const body = new FormData()
-  body.append('photo', file)
   photoUploading.value = true
   photoProgress.value = 0
   error.value = ''
   try {
-    const result = await apiUpload('/api/account/photo', { body, onProgress: (value) => { photoProgress.value = value } })
-    data.value.user = result.user
+    const material = await uploadMaterial(file, apiUpload, { onProgress: (value) => { photoProgress.value = value } })
+    const result = await api('/api/account', { method: 'PUT', body: JSON.stringify({ avatar: material.sha }) })
+    data.value.user = result.owner
+    setUser(result.owner)
     message.value = 'Avatar updated.'
   } catch (caught) { error.value = caught.message }
   finally { photoUploading.value = false }
@@ -51,8 +52,9 @@ async function removeUserPhoto() {
   const confirmed = await askConfirm({ title: 'Remove avatar?', message: 'The bundled Flowerpress image will remain the About-page default.', confirmLabel: 'remove avatar', danger: true })
   if (!confirmed) return
   try {
-    const result = await api('/api/account/photo', { method: 'DELETE' })
-    data.value.user = result.user
+    const result = await api('/api/account', { method: 'PUT', body: JSON.stringify({ avatar: '' }) })
+    data.value.user = result.owner
+    setUser(result.owner)
     message.value = 'Avatar removed.'
   } catch (caught) { error.value = caught.message }
 }
@@ -93,11 +95,9 @@ function recentEditedDate(value) {
             <a href="/articles/new" @click="routeClick($event, '/articles/new')"><strong>new article</strong><span>create a new writing entry</span></a>
             <a href="/account/exhibitions" @click="routeClick($event, '/account/exhibitions')"><strong>manage exhibitions</strong><span>arrange projects, articles, and individual photographs</span></a>
             <a href="/account/exhibitions?new=1" @click="routeClick($event, '/account/exhibitions?new=1')"><strong>new exhibition</strong><span>create a new exhibition sequence</span></a>
-            <a href="/account/collections" @click="routeClick($event, '/account/collections')"><strong>manage collections</strong><span>build internal working sets without changing project authorship or publication</span></a>
             <a href="/account/about" @click="routeClick($event, '/account/about')"><strong>about page</strong><span>edit copy, image, display size, and contact links</span></a>
             <a href="/account/media" @click="routeClick($event, '/account/media')"><strong>media library</strong><span>reuse images and inspect processing status</span></a>
             <a href="/account/health" @click="routeClick($event, '/account/health')"><strong>archive operations</strong><span>backups, export / restore, site identity and discovery, health checks, deployment state, and audit log</span></a>
-            <a href="/account/bulk" @click="routeClick($event, '/account/bulk')"><strong>bulk editing</strong><span>update projects and media in bounded batches</span></a>
             <a href="/account/settings" @click="routeClick($event, '/account/settings')"><strong>account settings</strong><span>profile, credentials, and data controls</span></a>
           </nav>
         </section>
@@ -120,7 +120,7 @@ function recentEditedDate(value) {
         <section class="dashboard-panel dashboard-panel--index dashboard-panel--exhibition-index">
           <header><span>04</span><div><h2>exhibition index</h2><p>Curated public arrangements.</p></div></header>
           <dl class="dashboard-stats-grid">
-            <div><dt>exhibitions</dt><dd>{{ data.stats.exhibitions }}</dd></div><div><dt>resource collections</dt><dd>{{ data.stats.resource_collections }}</dd></div><div><dt>media library</dt><dd>{{ data.stats.media_assets }}</dd></div><div><dt>uploaded ZIPs</dt><dd>{{ data.stats.uploaded_zips }}</dd></div><div><dt>uploaded audio</dt><dd>{{ data.stats.uploaded_audio }}</dd></div><div><dt>uploaded documents</dt><dd>{{ data.stats.uploaded_documents }}</dd></div><div><dt>listening posts</dt><dd>{{ data.stats.listening_publications }}</dd></div>
+            <div><dt>exhibitions</dt><dd>{{ data.stats.exhibitions }}</dd></div><div><dt>media library</dt><dd>{{ data.stats.media_assets }}</dd></div><div><dt>uploaded ZIPs</dt><dd>{{ data.stats.uploaded_zips }}</dd></div><div><dt>uploaded audio</dt><dd>{{ data.stats.uploaded_audio }}</dd></div><div><dt>uploaded documents</dt><dd>{{ data.stats.uploaded_documents }}</dd></div><div><dt>listening posts</dt><dd>{{ data.stats.listening_publications }}</dd></div>
           </dl>
         </section>
 

@@ -1,13 +1,14 @@
 import { reactive } from 'vue'
 import { api } from '../lib/api.js'
 
-export const session = reactive({ loaded: false, authenticated: false, setupRequired: false, user: null })
+export const session = reactive({ loaded: false, authenticated: false, setupRequired: false, user: null, site: null })
 
 export async function loadSession() {
   try {
     const data = await api('/api/session')
     session.authenticated = data.authenticated
-    session.user = data.user || null
+    session.user = data.owner || null
+    session.site = data.site || null
     session.setupRequired = Boolean(data.setup_required)
   } finally {
     session.loaded = true
