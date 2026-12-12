@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -355,15 +356,60 @@ func (s *Store) RestoreAboutRevision(revisionID int64) (AboutPage, error) {
 }
 
 func (s *Store) mediaUsageLocked(path string) (int, []int64) {
+	path = strings.TrimPrefix(strings.TrimSpace(path), "/")
 	count := 0
 	projects := make([]int64, 0)
 	seenProjects := map[int64]struct{}{}
+	mediaID := int64(0)
+	for _, asset := range s.database.MediaAssets {
+		if asset.Path == path {
+			mediaID = asset.ID
+			break
+		}
+	}
 	for _, project := range s.database.Projects {
 		used := false
-		for _, imagePath := range project.AllImagePaths() {
-			if imagePath == path {
+		for _, image := range project.Images {
+			matches := mediaID > 0 && image.MediaID == mediaID
+			if !matches && image.MediaID == 0 {
+				matches = strings.TrimPrefix(strings.TrimSpace(image.Path), "/") == path
+			}
+			if matches {
 				count++
 				used = true
+			}
+		}
+		// Thumbnails and protected ProjectAssets are not placements yet, so they
+		// remain path-backed until their own canonical relationship step.
+		if project.ThumbnailPath == path {
+			foundAsImage := false
+			for _, image := range project.Images {
+				if image.ID == project.ThumbnailImageID || (project.ThumbnailImageID == "" && image.Path == path) {
+					foundAsImage = true
+					break
+				}
+			}
+			if !foundAsImage {
+				count++
+				used = true
+			}
+		}
+		for _, asset := range project.Assets {
+			if asset.Path == path {
+				count++
+				used = true
+			}
+		}
+		if project.PublishedVersion != nil {
+			for _, image := range project.PublishedVersion.Images {
+				matches := mediaID > 0 && image.MediaID == mediaID
+				if !matches && image.MediaID == 0 {
+					matches = strings.TrimPrefix(strings.TrimSpace(image.Path), "/") == path
+				}
+				if matches {
+					count++
+					used = true
+				}
 			}
 		}
 		if used {
@@ -375,13 +421,6 @@ func (s *Store) mediaUsageLocked(path string) (int, []int64) {
 	}
 	if s.database.About.ImagePath == path || s.database.About.DraftImagePath == path {
 		count++
-	}
-	mediaID := int64(0)
-	for _, asset := range s.database.MediaAssets {
-		if asset.Path == path {
-			mediaID = asset.ID
-			break
-		}
 	}
 	if mediaID > 0 {
 		for _, photograph := range s.database.Photographs {
@@ -395,7 +434,8 @@ func (s *Store) mediaUsageLocked(path string) (int, []int64) {
 
 func (s *Store) ensureMediaAssetsLocked() bool {
 	changed := false
-	known := make(map[string]int, len(s.database.MediaAssets))
+	knownByPath := make(map[string]int, len(s.database.MediaAssets))
+	knownByID := make(map[int64]int, len(s.database.MediaAssets))
 	for index := range s.database.MediaAssets {
 		asset := &s.database.MediaAssets[index]
 		asset.Path = strings.TrimPrefix(strings.TrimSpace(asset.Path), "/")
@@ -403,14 +443,37 @@ func (s *Store) ensureMediaAssetsLocked() bool {
 			asset.ProcessingStatus = "ready"
 			changed = true
 		}
-		known[asset.Path] = index
+		knownByPath[asset.Path] = index
+		knownByID[asset.ID] = index
 	}
 	ensure := func(path string, image *ProjectImage) {
 		path = strings.TrimPrefix(strings.TrimSpace(path), "/")
+		if image != nil && image.MediaID > 0 {
+			if index, ok := knownByID[image.MediaID]; ok {
+				asset := s.database.MediaAssets[index]
+				before := *image
+				applyMediaAssetToProjectImage(image, asset)
+				if !reflect.DeepEqual(before, *image) {
+					changed = true
+				}
+				return
+			}
+			// A stale MediaID can be repaired only by the historical path bridge.
+			image.MediaID = 0
+			changed = true
+		}
 		if path == "" {
 			return
 		}
-		if _, ok := known[path]; ok {
+		if index, ok := knownByPath[path]; ok {
+			if image != nil {
+				asset := s.database.MediaAssets[index]
+				before := *image
+				applyMediaAssetToProjectImage(image, asset)
+				if !reflect.DeepEqual(before, *image) {
+					changed = true
+				}
+			}
 			return
 		}
 		now := time.Now().UTC()
@@ -429,10 +492,17 @@ func (s *Store) ensureMediaAssetsLocked() bool {
 			asset.FrameCount = image.FrameCount
 			asset.DurationMS = image.DurationMS
 			asset.PosterPath = image.PosterPath
+			if asset.ProcessingStatus == "" {
+				asset.ProcessingStatus = "ready"
+			}
 		}
 		s.database.NextMediaID++
 		s.database.MediaAssets = append(s.database.MediaAssets, asset)
-		known[path] = len(s.database.MediaAssets) - 1
+		knownByPath[path] = len(s.database.MediaAssets) - 1
+		knownByID[asset.ID] = len(s.database.MediaAssets) - 1
+		if image != nil {
+			applyMediaAssetToProjectImage(image, asset)
+		}
 		changed = true
 	}
 	for index := range s.database.Projects {
@@ -697,6 +767,14 @@ func (s *Store) RestoreContent(content ContentExport) error {
 	s.database.ProjectRevisions = nil
 	s.database.AboutRevisions = nil
 	resetDatabaseCounters(&s.database)
+	// Content archives remain backwards-compatible at the JSON boundary: older
+	// canonical exports may not carry ProjectImage.MediaID yet. Resolve the
+	// relationship from the archived MediaAsset path once before v8 validation.
+	s.ensureMediaAssetsLocked()
+	if err := bindProjectImageMediaIDs(&s.database); err != nil {
+		rollbackMemory()
+		return errors.New("restored content failed media placement binding: " + err.Error())
+	}
 	if err := validateCanonicalDatabase(s.database); err != nil {
 		rollbackMemory()
 		return errors.New("restored content failed canonical validation: " + err.Error())
@@ -829,9 +907,11 @@ func (s *Store) ReplaceMediaAssetFile(id int64, originalName string, width, heig
 			project := &s.database.Projects[projectIndex]
 			for imageIndex := range project.Images {
 				image := &project.Images[imageIndex]
-				if image.Path != asset.Path {
+				if image.MediaID != asset.ID && !(image.MediaID == 0 && image.Path == asset.Path) {
 					continue
 				}
+				image.MediaID = asset.ID
+				image.Path = asset.Path
 				image.Width = width
 				image.Height = height
 				image.SizeBytes = sizeBytes

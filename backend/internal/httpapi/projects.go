@@ -1324,6 +1324,7 @@ func (s *Server) libraryProjectImages(form *multipart.Form) ([]store.ProjectImag
 		if err != nil {
 			return nil, err
 		}
+		metadata.MediaID = asset.ID
 		metadata.Path = asset.Path
 		if metadata.ID == "" {
 			metadata.ID = strings.ToLower(randomFilename())

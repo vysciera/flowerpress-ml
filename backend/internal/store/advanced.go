@@ -231,7 +231,8 @@ func (s *Store) UpdateMediaTechnical(id int64, sha256, colorProfile, status stri
 		for projectIndex := range s.database.Projects {
 			for imageIndex := range s.database.Projects[projectIndex].Images {
 				image := &s.database.Projects[projectIndex].Images[imageIndex]
-				if image.Path == asset.Path {
+				if image.MediaID == asset.ID || (image.MediaID == 0 && image.Path == asset.Path) {
+					image.MediaID = asset.ID
 					image.SHA256 = asset.SHA256
 					image.ColorProfile = asset.ColorProfile
 					image.ProcessingStatus = asset.ProcessingStatus

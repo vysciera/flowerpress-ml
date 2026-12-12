@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -187,7 +188,7 @@ func (s *Server) routes() {
 	// file-server behavior.
 	s.mux.HandleFunc("/uploads/assets/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "file not found") })
 	s.mux.HandleFunc("/uploads/audio/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "file not found") })
-	s.mux.Handle("/uploads/", http.StripPrefix("/uploads/", http.FileServer(http.Dir(filepath.Join(s.config.DataDir, "uploads")))))
+	s.mux.Handle("/uploads/", http.StripPrefix("/uploads/", http.FileServer(filesOnly{http.Dir(filepath.Join(s.config.DataDir, "uploads"))})))
 	s.mux.HandleFunc("/", s.serveFrontend)
 }
 
@@ -260,4 +261,21 @@ func (s *Server) serveFrontend(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(contents)
+}
+
+// filesOnly serves files but never directory listings: a listing would name
+// every upload, including those of drafts and protected projects.
+type filesOnly struct{ root http.FileSystem }
+
+func (f filesOnly) Open(name string) (http.File, error) {
+	file, err := f.root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || info.IsDir() {
+		_ = file.Close()
+		return nil, os.ErrNotExist
+	}
+	return file, nil
 }

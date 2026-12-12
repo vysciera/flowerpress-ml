@@ -1,4 +1,4 @@
-.PHONY: install dev dev-backend dev-frontend check test build binary clean compose-config compose-up compose-down deploy backup health verify-backup restore-backup microgarden-zip
+.PHONY: install dev dev-backend dev-frontend check test build binary clean compose-config compose-up compose-down deploy backup health verify-backup restore-backup microgarden-zip dendrophylax-zip
 
 install:
 	cd frontend && npm install --legacy-peer-deps --include=optional --no-audit --no-fund
@@ -74,4 +74,7 @@ restore-backup:
 
 microgarden-zip:
 	./ops/package-microgarden.sh
+
+dendrophylax-zip:
+	./ops/package-microgarden.sh dist/flowerpress-dendrophylax.zip
 

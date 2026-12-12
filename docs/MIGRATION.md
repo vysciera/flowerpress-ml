@@ -1,3 +1,17 @@
+# Migration to canonical v8
+
+Flowerpress fp-dev schema v8 adds explicit relational media placements for Project and Article images. A canonical-v7 database is already semantically canonical, but the v8 server will not mutate it during startup. Stop the application and run:
+
+```bash
+neworigami migrate /app/data/neworigami.sqlite
+```
+
+The migrator first creates a timestamped `*.pre-v8-*` SQLite backup, resolves each current ProjectImage path to its existing MediaAsset ID, creates `media_placements` rows, writes `media_id` into the current Project payload, verifies foreign keys/integrity, and changes the storage marker to `canonical-v8`. The path is retained for URLs and compatibility; it is no longer the relationship identity.
+
+The original v7 cutover notes are retained below for older installations.
+
+---
+
 # Migration to canonical v7
 
 Flowerpress v7 does not perform legacy migration during startup. Existing data must cross the compatibility boundary explicitly before the v7 server is started.

@@ -147,6 +147,10 @@ func bindSQLiteValue(stmt *C.sqlite3_stmt, index int, value any) error {
 		rc = C.sqlite3_bind_int64(stmt, C.int(index), C.sqlite3_int64(typed))
 	case int64:
 		rc = C.sqlite3_bind_int64(stmt, C.int(index), C.sqlite3_int64(typed))
+	case float64:
+		rc = C.sqlite3_bind_double(stmt, C.int(index), C.double(typed))
+	case float32:
+		rc = C.sqlite3_bind_double(stmt, C.int(index), C.double(typed))
 	case bool:
 		if typed {
 			rc = C.sqlite3_bind_int(stmt, C.int(index), 1)

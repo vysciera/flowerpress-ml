@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	DatabaseSchemaVersion = 7
-	canonicalStorageName  = "canonical-v7"
+	DatabaseSchemaVersion = 8
+	canonicalStorageName  = "canonical-v8"
+	legacyCanonicalV7Name = "canonical-v7"
 )
 
 func (s *sqliteState) ensureRelationalSchema() error {
@@ -95,6 +96,28 @@ func (s *sqliteState) ensureRelationalSchema() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_projects_slug ON projects(slug)`,
 		`CREATE INDEX IF NOT EXISTS idx_projects_type ON projects(project_type)`,
+		`CREATE TABLE IF NOT EXISTS media_placements (
+			container_resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+			placement_id TEXT NOT NULL,
+			media_id INTEGER NOT NULL REFERENCES media_assets(id) ON DELETE RESTRICT,
+			role TEXT NOT NULL DEFAULT 'project_image',
+			position INTEGER NOT NULL DEFAULT 0,
+			title TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			date_value TEXT NOT NULL DEFAULT '',
+			alt_text TEXT NOT NULL DEFAULT '',
+			focal_x REAL NOT NULL DEFAULT 50,
+			focal_y REAL NOT NULL DEFAULT 50,
+			article_layout TEXT NOT NULL DEFAULT 'center',
+			captured_at TEXT NOT NULL DEFAULT '',
+			camera TEXT NOT NULL DEFAULT '',
+			lens TEXT NOT NULL DEFAULT '',
+			exposure TEXT NOT NULL DEFAULT '',
+			iso TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY(container_resource_id, placement_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_media_placements_media ON media_placements(media_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_media_placements_container ON media_placements(container_resource_id, role, position)`,
 		`CREATE TABLE IF NOT EXISTS exhibitions (
 			id INTEGER PRIMARY KEY,
 			resource_id TEXT NOT NULL UNIQUE REFERENCES resources(id) ON DELETE CASCADE,
@@ -355,7 +378,7 @@ func (s *sqliteState) saveDatabase(db database) (err error) {
 	}()
 
 	deleteOrder := []string{
-		"resource_memberships", "resource_relationships", "resource_publication", "review_links", "exhibition_review_links",
+		"media_placements", "resource_memberships", "resource_relationships", "resource_publication", "review_links", "exhibition_review_links",
 		"project_revisions", "about_revisions", "house_node_settings", "house_edge_settings", "house_orbit_settings",
 		"listening_publications", "weekly_showcase_tracks", "transmission_motds", "contact_sheet_presets",
 		"photographs", "collections", "exhibitions", "projects", "media_assets", "resources", "users", "audit_log", "settings", "store_meta",
@@ -410,6 +433,11 @@ func (s *sqliteState) saveDatabase(db database) (err error) {
 		}
 		if err = s.execArgs(`INSERT INTO projects(id, resource_id, resource_name, slug, title, project_type, presentation_profile, sort_order, created_at, updated_at, row_order, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			project.ID, project.ResourceID, project.ResourceName, project.Slug, project.Title, project.Type, project.PresentationProfile, project.SortOrder, project.CreatedAt, project.UpdatedAt, index, payload); err != nil {
+			return err
+		}
+	}
+	for _, project := range db.Projects {
+		if err = s.syncProjectMediaPlacements(db, project); err != nil {
 			return err
 		}
 	}
@@ -719,6 +747,9 @@ func (s *sqliteState) loadDatabase() (database, error) {
 		asset.UpdatedAt = parseSQLiteTime(row[16])
 	}
 	if err := loadPayloadRows(s, `SELECT payload_json FROM projects ORDER BY row_order, id`, &db.Projects); err != nil {
+		return database{}, err
+	}
+	if err := s.loadProjectMediaPlacements(&db); err != nil {
 		return database{}, err
 	}
 	if err := loadPayloadRows(s, `SELECT payload_json FROM exhibitions ORDER BY row_order, id`, &db.Exhibitions); err != nil {

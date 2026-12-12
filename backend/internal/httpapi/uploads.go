@@ -61,6 +61,7 @@ func (s *Server) saveProjectImages(form *multipart.Form, metadata []store.Projec
 			removeUpload(s.config.DataDir, imagePath)
 			return nil, err
 		}
+		image.MediaID = asset.ID
 		image.Path = asset.Path
 		image.Width, image.Height, image.SizeBytes, image.ProcessingStatus = asset.Width, asset.Height, asset.SizeBytes, asset.ProcessingStatus
 		image.SHA256, image.ColorProfile = asset.SHA256, asset.ColorProfile

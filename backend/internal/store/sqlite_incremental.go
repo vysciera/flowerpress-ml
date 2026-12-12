@@ -714,6 +714,9 @@ func (s *sqliteState) persistProject(db database, id int64, graph bool) error {
 				project.ID, project.ResourceID, project.ResourceName, project.Slug, project.Title, project.Type, project.PresentationProfile, project.SortOrder, project.CreatedAt, project.UpdatedAt, rowOrder, payload); err != nil {
 				return err
 			}
+			if err := s.syncProjectMediaPlacements(db, project); err != nil {
+				return err
+			}
 			if err := s.syncProjectRevisions(db, id); err != nil {
 				return err
 			}
@@ -755,6 +758,9 @@ func (s *sqliteState) persistProjects(db database, ids []int64, graph bool) erro
 			}
 			if err := s.execArgs(`INSERT INTO projects(id, resource_id, resource_name, slug, title, project_type, presentation_profile, sort_order, created_at, updated_at, row_order, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET resource_id=excluded.resource_id, resource_name=excluded.resource_name, slug=excluded.slug, title=excluded.title, project_type=excluded.project_type, presentation_profile=excluded.presentation_profile, sort_order=excluded.sort_order, created_at=excluded.created_at, updated_at=excluded.updated_at, row_order=excluded.row_order, payload_json=excluded.payload_json`, project.ID, project.ResourceID, project.ResourceName, project.Slug, project.Title, project.Type, project.PresentationProfile, project.SortOrder, project.CreatedAt, project.UpdatedAt, rowOrder, payload); err != nil {
+				return err
+			}
+			if err := s.syncProjectMediaPlacements(db, project); err != nil {
 				return err
 			}
 			if err := s.syncProjectRevisions(db, id); err != nil {
@@ -1095,15 +1101,22 @@ func (s *Store) persistGraphLocked() error {
 }
 
 func projectIDsUsingMediaPath(db database, path string) []int64 {
-	path = strings.TrimSpace(path)
+	path = strings.TrimPrefix(strings.TrimSpace(path), "/")
 	if path == "" {
 		return nil
+	}
+	mediaID := int64(0)
+	for _, asset := range db.MediaAssets {
+		if strings.TrimPrefix(strings.TrimSpace(asset.Path), "/") == path {
+			mediaID = asset.ID
+			break
+		}
 	}
 	ids := make([]int64, 0)
 	for _, project := range db.Projects {
 		found := false
 		for _, image := range project.Images {
-			if image.Path == path {
+			if (mediaID > 0 && image.MediaID == mediaID) || (image.MediaID == 0 && image.Path == path) {
 				found = true
 				break
 			}

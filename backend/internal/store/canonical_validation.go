@@ -129,9 +129,25 @@ func validateCanonicalProject(project Project) error {
 }
 
 func validateCanonicalDatabase(db database) error {
+	mediaByID := make(map[int64]MediaAsset, len(db.MediaAssets))
+	for _, asset := range db.MediaAssets {
+		mediaByID[asset.ID] = asset
+	}
 	for _, project := range db.Projects {
 		if err := validateCanonicalProject(project); err != nil {
 			return err
+		}
+		for _, image := range project.Images {
+			if image.MediaID <= 0 {
+				return fmt.Errorf("project %d image %q is missing canonical media identity", project.ID, image.ID)
+			}
+			asset, ok := mediaByID[image.MediaID]
+			if !ok {
+				return fmt.Errorf("project %d image %q references missing media asset %d", project.ID, image.ID, image.MediaID)
+			}
+			if strings.TrimPrefix(strings.TrimSpace(image.Path), "/") != strings.TrimPrefix(strings.TrimSpace(asset.Path), "/") {
+				return fmt.Errorf("project %d image %q media path disagrees with media asset %d", project.ID, image.ID, image.MediaID)
+			}
 		}
 	}
 	for _, revision := range db.ProjectRevisions {
@@ -200,7 +216,7 @@ func legacyHouseID(value string) bool {
 
 // validateCanonicalPayloads rejects removed serialized vocabulary rather than
 // silently ignoring it through encoding/json. The runtime can therefore trust
-// that canonical-v7 means canonical data, not merely a v7 storage label.
+// that the canonical storage marker means canonical data, not merely a version label.
 func (s *sqliteState) validateCanonicalPayloads() error {
 	for _, table := range []string{"projects", "exhibitions", "project_revisions"} {
 		rows, err := s.queryTextRows("SELECT payload_json FROM " + table)

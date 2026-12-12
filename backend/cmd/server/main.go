@@ -32,7 +32,7 @@ import (
 var embeddedFrontend embed.FS
 
 var (
-	version = "0.7.2"
+	version = "0.8.0-dev"
 	commit  = "unknown"
 )
 
@@ -192,6 +192,9 @@ func main() {
 	}
 	if err := ensureWritableDirectory(filepath.Join(dataDir, "uploads")); err != nil {
 		fatal(logger, fmt.Sprintf("uploads directory is not writable: %v", err))
+	}
+	if err := prepareScratch(dataDir); err != nil {
+		fatal(logger, fmt.Sprintf("temporary directory is not usable: %v", err))
 	}
 
 	sessionDuration := mustDurationEnv(logger, "SESSION_DURATION", 30*24*time.Hour, false)
@@ -698,4 +701,36 @@ func mustIntEnv(logger *slog.Logger, name string, fallback int) int {
 		fatal(logger, fmt.Sprintf("%s is too large", name))
 	}
 	return int(value)
+}
+
+// prepareScratch makes sure TMPDIR (and ImageMagick's MAGICK_TEMPORARY_PATH)
+// exist and are writable. When either sits inside DATA_DIR it is emptied
+// first: a container restart would otherwise keep the leftovers of
+// interrupted uploads and conversions forever.
+func prepareScratch(dataDir string) error {
+	data, err := filepath.Abs(dataDir)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, dir := range []string{os.TempDir(), os.Getenv("MAGICK_TEMPORARY_PATH")} {
+		if dir == "" {
+			continue
+		}
+		dir, err := filepath.Abs(dir)
+		if err != nil || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		if inside, _ := filepath.Rel(data, dir); dir != data && inside != "" && !strings.HasPrefix(inside, "..") {
+			entries, _ := os.ReadDir(dir)
+			for _, entry := range entries {
+				_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
+			}
+		}
+		if err := ensureWritableDirectory(dir); err != nil {
+			return fmt.Errorf("%s: %w", dir, err)
+		}
+	}
+	return nil
 }

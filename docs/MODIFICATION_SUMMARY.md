@@ -168,3 +168,13 @@ The default public favicon remains available even when the owner does not upload
 - Added an end-to-end `Server.Handler()` regression test proving the four generated discovery documents and owner discovery APIs are actually mounted on the runtime router.
 - Archive Operations now isolates discovery-diagnostics loading from the rest of archive health and identifies a stale/mismatched backend explicitly; discovery writes are disabled until the matching backend is running.
 - `make dev` now refuses to launch the frontend when its newly started backend exits immediately, preventing an unnoticed older process on port 8080 from serving the new frontend.
+
+## fp-dev schema v8 — explicit Project/Article media placement identity
+
+- Added `media_placements` with foreign keys to canonical `resources` and `media_assets`.
+- Added `ProjectImage.MediaID`; current Project and Article images now persist their media relationship by ID instead of path equality.
+- Preserved stable ProjectImage IDs, including Article Markdown `::: image <id>` references and multiple placements of the same MediaAsset.
+- Kept contextual title/description/alt/focal/layout/EXIF publication metadata on the placement while MediaAsset remains authoritative for technical file metadata.
+- Added explicit `canonical-v7` -> `canonical-v8` migration with a verified `*.pre-v8-*` backup; startup does not perform the conversion.
+- Added FK/deletion, duplicate-placement, reopen, and v7->v8 migration regressions.
+- Deferred thumbnail, ProjectAsset, About-image, and derivative normalization to later media steps.

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestNewDatabaseUsesCanonicalV7WithoutLegacyAppState(t *testing.T) {
+func TestNewDatabaseUsesCanonicalV8WithoutLegacyAppState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "database.sqlite")
 	st, err := Open(path)
 	if err != nil {
@@ -31,7 +31,7 @@ func TestNewDatabaseUsesCanonicalV7WithoutLegacyAppState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if exists {
-		t.Fatal("canonical v7 database unexpectedly contains app_state")
+		t.Fatal("canonical v8 database unexpectedly contains app_state")
 	}
 	rows, err := st.sqlite.queryTextRows(`SELECT version FROM schema_migrations ORDER BY version`)
 	if err != nil {

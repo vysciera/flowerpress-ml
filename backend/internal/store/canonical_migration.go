@@ -22,7 +22,7 @@ type CanonicalMigrationReport struct {
 }
 
 // MigrateToCanonical is the one explicit bridge from historical Flowerpress
-// persistence into v7. It is intentionally separate from Store.Open.
+// persistence into the current canonical schema. It is intentionally separate from Store.Open.
 func MigrateToCanonical(path string) (CanonicalMigrationReport, error) {
 	path = filepath.Clean(path)
 	if strings.EqualFold(filepath.Ext(path), ".json") {
@@ -67,11 +67,53 @@ func MigrateToCanonical(path string) (CanonicalMigrationReport, error) {
 		}
 		return CanonicalMigrationReport{SourceFormat: format, TargetFormat: canonicalStorageName, DatabasePath: path, Projects: len(data.Projects), Photographs: len(data.Photographs), Collections: len(data.Collections), Resources: len(data.Resources)}, nil
 	}
-	backupPath := path + ".pre-v7-" + time.Now().UTC().Format("20060102T150405Z")
+	backupPath := path + ".pre-v8-" + time.Now().UTC().Format("20060102T150405Z")
 	if err := db.backup(backupPath); err != nil {
-		return CanonicalMigrationReport{}, fmt.Errorf("create pre-v7 backup: %w", err)
+		return CanonicalMigrationReport{}, fmt.Errorf("create pre-v8 backup: %w", err)
 	}
 	_ = os.Chmod(backupPath, 0o600)
+
+	// canonical-v7 is already semantically canonical; v8 only introduces an
+	// explicit FK-backed media-placement identity for Project/Article images.
+	// The explicit migration therefore loads the v7 project payloads once,
+	// resolves each historical image path to its MediaAsset ID, and rebuilds the
+	// same database under canonical-v8. Runtime startup never performs this step.
+	if hasFormat && format == legacyCanonicalV7Name {
+		if err := db.ensureRelationalSchema(); err != nil {
+			return CanonicalMigrationReport{}, fmt.Errorf("prepare v8 media placement schema: %w", err)
+		}
+		data, loadErr := db.loadDatabase()
+		if loadErr != nil {
+			return CanonicalMigrationReport{}, loadErr
+		}
+		st := &Store{path: path, sqlite: db, database: data}
+		if st.ensureMediaAssetsLocked() {
+			// IDs and technical metadata are now canonicalized in memory; the
+			// rebuild below persists both parent MediaAssets and placements.
+		}
+		if err := bindProjectImageMediaIDs(&st.database); err != nil {
+			return CanonicalMigrationReport{}, fmt.Errorf("bind v7 project images to media assets: %w", err)
+		}
+		if err := st.rebuildDatabaseLocked(); err != nil {
+			return CanonicalMigrationReport{}, err
+		}
+		if err := db.exec(`DELETE FROM schema_migrations`); err != nil {
+			return CanonicalMigrationReport{}, err
+		}
+		if err := db.execArgs(`INSERT INTO schema_migrations(version) VALUES (?)`, DatabaseSchemaVersion); err != nil {
+			return CanonicalMigrationReport{}, err
+		}
+		if err := db.validateCanonicalPayloads(); err != nil {
+			return CanonicalMigrationReport{}, err
+		}
+		if err := validateCanonicalDatabase(st.database); err != nil {
+			return CanonicalMigrationReport{}, err
+		}
+		if err := db.quickCheck(); err != nil {
+			return CanonicalMigrationReport{}, err
+		}
+		return CanonicalMigrationReport{SourceFormat: legacyCanonicalV7Name, TargetFormat: canonicalStorageName, DatabasePath: path, BackupPath: backupPath, Projects: len(st.database.Projects), Photographs: len(st.database.Photographs), Collections: len(st.database.Collections), Resources: len(st.database.Resources)}, nil
+	}
 
 	var data database
 	groups := map[int64]string{}
@@ -117,7 +159,7 @@ func MigrateToCanonical(path string) (CanonicalMigrationReport, error) {
 		return CanonicalMigrationReport{}, err
 	}
 	// Cut the cord: the canonical database retains no runtime migration payload
-	// and only advertises the v7 schema boundary.
+	// and only advertises the current canonical schema boundary.
 	_ = db.exec(`DROP TABLE IF EXISTS app_state`)
 	if err := db.exec(`DELETE FROM schema_migrations`); err != nil {
 		return CanonicalMigrationReport{}, err

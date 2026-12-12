@@ -31,3 +31,6 @@ data/uploads/projects/*
 !data/uploads/avatars/.gitkeep
 !data/uploads/media/.gitkeep
 !data/uploads/projects/.gitkeep
+__MACOSX/
+/dist/
+

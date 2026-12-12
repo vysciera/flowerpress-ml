@@ -83,6 +83,9 @@ func (s *Store) CreateProject(project Project) (Project, error) {
 	project.normalize()
 	project.CreatedAt = now
 	project.UpdatedAt = now
+	if err := s.bindProjectMediaLocked(&project); err != nil {
+		return Project{}, err
+	}
 	project.Publication = preparePublicationTransition(project.Publication, PublicationState{}, now)
 	if project.Publication.Lifecycle == LifecyclePublished {
 		project.PublishedVersion = PublicationFromProjectWithContents(project, nil)
@@ -178,6 +181,9 @@ func (s *Store) UpdateProjectWithRedirect(id int64, replacement Project, preserv
 		}
 		replacement.SlugHistory = filteredHistory
 		replacement.normalize()
+		if err := s.bindProjectMediaLocked(&replacement); err != nil {
+			return Project{}, err
+		}
 		if replacement.WorkingCopy && current.PublishedVersion != nil {
 			// Editing a published resource does not demote the visitor-facing publication.
 			replacement.Publication = current.Publication

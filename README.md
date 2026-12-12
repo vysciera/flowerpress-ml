@@ -38,7 +38,7 @@ SETUP_TOKEN=<at least 24 random characters until first registration>
 
 `BASE_URL` is the canonical public origin. Flowerpress does not need Microgarden credentials, its deployment ID, Caddy configuration, Docker socket access, or a shared database. Microgarden should mount `/app/data` from durable storage and route the public hostname to port 8080.
 
-See [MICROGARDEN.md](docs/MICROGARDEN.md) for the runtime contract and [DEPLOYMENT.md](docs/DEPLOYMENT.md) for upgrades, backups, and the optional standalone deployment.
+For Dendrophylax and Cypress, see [DENDROPHYLAX.md](docs/DENDROPHYLAX.md) (`make dendrophylax-zip`). See [MICROGARDEN.md](docs/MICROGARDEN.md) for the runtime contract and [DEPLOYMENT.md](docs/DEPLOYMENT.md) for upgrades, backups, and the optional standalone deployment.
 
 ## Standalone production
 
@@ -124,7 +124,7 @@ The account workspace includes media management, bulk editing, a project showcas
 
 ## Storage
 
-Application state is stored transactionally in relational SQLite tables using WAL mode, foreign keys, full synchronous writes, and a busy timeout. Ordinary runtime mutations use incremental domain-specific transactions; complete relational rebuilds are reserved for explicit migration and archive restore/recovery boundaries. Canonical resources, relationships, memberships, Photographs, Collections, users, and review links are columnar; wide Project/Exhibition/Media presentation aggregates retain per-row JSON for nested fields. Schema v7 uses the `canonical-v7` storage marker and lifecycle/visibility publication state as the only authority. Pre-v7 databases are never upgraded during startup: stop the application and run `neworigami migrate` once. See `docs/CANONICAL_CUTOVER.md`.
+Application state is stored transactionally in relational SQLite tables using WAL mode, foreign keys, full synchronous writes, and a busy timeout. Ordinary runtime mutations use incremental domain-specific transactions; complete relational rebuilds are reserved for explicit migration and archive restore/recovery boundaries. Canonical resources, relationships, memberships, Photographs, Collections, users, review links, and Project/Article image-to-media placements are columnar; wide Project/Exhibition/Media presentation aggregates retain per-row JSON for nested fields. Schema v8 uses the `canonical-v8` storage marker. Project and Article images now carry an explicit `media_id` and persist through `media_placements`; the image path remains a compatibility/rendering field rather than the relationship identity. Existing canonical-v7 databases are never changed during startup: stop the application and run `neworigami migrate` once to build the v8 placement rows. See `docs/CANONICAL_CUTOVER.md` and `docs/MEDIA_PLACEMENTS_V8.md`.
 
 Uploaded originals remain under `data/uploads`. Animated GIF originals retain every frame, receive animation metadata and a static PNG poster, and use animation-preserving derivatives when ImageMagick is available. ImageMagick generates bounded 640, 1280, and 1920 pixel derivatives when available. FFmpeg generates browser playback copies for WAV and FLAC audio, while `pdfinfo` records PDF page counts. Uploads are signature-checked, size-limited, randomly named, deduplicated by SHA-256, and constrained by a total archive quota. ODT files are retained unchanged and are never converted or unpacked for display.
 

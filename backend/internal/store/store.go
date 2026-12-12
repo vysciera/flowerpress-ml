@@ -18,7 +18,7 @@ var (
 	ErrSetupClosed                = errors.New("initial setup is closed")
 	ErrManagedRelationship        = errors.New("relationship is managed by a domain projection")
 	ErrRelationshipExists         = errors.New("relationship already exists")
-	ErrCanonicalMigrationRequired = errors.New("legacy Flowerpress database detected; run `neworigami migrate` before starting v7")
+	ErrCanonicalMigrationRequired = errors.New("older Flowerpress database detected; run `neworigami migrate` before starting this version")
 )
 
 const (
@@ -126,7 +126,7 @@ func defaultDatabase() database {
 	}
 }
 
-// Open loads only the v7 canonical Flowerpress store. Compatibility migration
+// Open loads only the current canonical Flowerpress store. Compatibility migration
 // is deliberately not part of server startup: older databases must be upgraded
 // explicitly with `neworigami migrate` before the application can run.
 func Open(path string) (*Store, error) {
