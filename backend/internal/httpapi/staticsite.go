@@ -47,13 +47,14 @@ type staticSite struct {
 	media   map[string]string // /m/… URL -> file path in the ZIP ("" when unavailable)
 	site    siteSettings
 	written map[string]bool
+	groups  map[string]bool // index sections that have entries
 }
 
 // WriteStaticSite writes the export to w.
 func (s *Server) WriteStaticSite(w io.Writer) (StaticReport, error) {
 	anon := &http.Request{Header: http.Header{}}
 	x := &staticSite{s: s, v: viewer{r: anon}, zw: zip.NewWriter(w), routes: map[string]string{},
-		media: map[string]string{}, site: s.siteSettings(), written: map[string]bool{}}
+		media: map[string]string{}, site: s.siteSettings(), written: map[string]bool{}, groups: map[string]bool{}}
 	x.report = StaticReport{GeneratedAt: s.store.Now(), Site: x.site.Title, Pages: []string{}, Locked: []string{}, Files: map[string]string{}}
 	if err := x.build(); err != nil {
 		x.zw.Close()
@@ -122,6 +123,9 @@ func (x *staticSite) build() error {
 				listed = append(listed, n)
 			}
 		}
+	}
+	for _, n := range listed {
+		x.groups[indexGroup(n.Kind)] = true
 	}
 	about := x.s.aboutSettings()
 	if about.Visibility == "public" {
@@ -257,8 +261,11 @@ func (x *staticSite) frame(from, title, body string) string {
 		fmt.Fprintf(&b, `<meta name="description" content="%s">`, esc(x.site.Description))
 	}
 	fmt.Fprintf(&b, `</head><body><header class="site"><a class="site-title" href="%s">%s</a><nav>`, rel(from, "index.html"), esc(x.site.Title))
-	fmt.Fprintf(&b, `<a href="%s#projects">projects</a><a href="%s#articles">articles</a><a href="%s#exhibitions">exhibitions</a>`,
-		rel(from, "index.html"), rel(from, "index.html"), rel(from, "index.html"))
+	for _, g := range []string{"projects", "articles", "exhibitions"} {
+		if x.groups[g] {
+			fmt.Fprintf(&b, `<a href="%s#%s">%s</a>`, rel(from, "index.html"), g, g)
+		}
+	}
 	if _, ok := x.routes["/about"]; ok {
 		fmt.Fprintf(&b, `<a href="%s">about</a>`, rel(from, "about.html"))
 	}
@@ -379,6 +386,16 @@ func (x *staticSite) card(from string, sum WSummary, caption string) string {
 	}
 	b.WriteString(`</div>`)
 	return b.String()
+}
+
+func indexGroup(kind string) string {
+	switch kind {
+	case "article":
+		return "articles"
+	case "exhibition":
+		return "exhibitions"
+	}
+	return "projects"
 }
 
 func kindLabel(kind, form string) string {

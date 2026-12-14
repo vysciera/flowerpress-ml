@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ProjectAssets from '../components/ProjectAssets.vue'
 import AudioPlayer from '../components/AudioPlayer.vue'
 import AssetViewer from '../components/AssetViewer.vue'
+import ContactSheetWorkstation from '../components/ContactSheetWorkstation.vue'
 import { owner, witness } from '../lib/flowerpress.js'
 import { DEFAULT_IMAGE_URL } from '../lib/defaults.js'
 import { articleImageReferences, extractHeadings, renderMarkdown, splitMarkdownPages } from '../lib/text.js'
@@ -15,6 +16,7 @@ const articleRoute = route.path.startsWith('/articles/')
 const slug = articleRoute ? articleSlug(route.path) : projectSlug(route.path)
 const resourceBase = articleRoute ? '/articles' : '/projects'
 const project = ref(null)
+const contactSheetWorkstationOpen = ref(false)
 const contents = ref([])
 const backlinks = ref([])
 const loading = ref(true)
@@ -444,6 +446,7 @@ onBeforeUnmount(() => {
       </section>
 
       <ProjectAssets v-if="project.type !== 'Artifact'" :assets="projectAssets" :review="reviewQuery" />
+      <p v-if="session.authenticated && photographicReading && imageCount" class="project-contact-sheet">contact sheet / <button type="button" class="link-button" @click="contactSheetWorkstationOpen = true">workstation</button></p>
       <p v-if="session.authenticated && project.working_changes" class="working-copy-notice">A published revision remains live; this page shows the working copy.</p>
       <nav v-if="previous || nextProject" class="project-sequence" aria-label="Project sequence">
         <template v-if="previous"><span v-if="previous.hidden" class="hidden-node" title="something is here">← ◌</span><a v-else :href="previous.link_url" @click="routeClick($event, previous.link_url)">← {{ previous.title }}</a></template><span v-else></span>
@@ -457,5 +460,6 @@ onBeforeUnmount(() => {
       <p v-if="error && error !== 'not found'">{{ error }}</p><a class="primary-button" :href="resourceBase" @click="routeClick($event, resourceBase)">browse {{ articleRoute ? 'articles' : 'projects' }}</a>
     </section>
     <AssetViewer :asset="assetViewer" :review="reviewQuery" @close="assetViewer = null" />
+    <ContactSheetWorkstation v-if="contactSheetWorkstationOpen && project && photographicReading" :project-slug="project.slug || project.resource_key || 'project'" :project-title="project.title" :project-images="images" @close="contactSheetWorkstationOpen = false" />
   </section>
 </template>

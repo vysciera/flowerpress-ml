@@ -145,17 +145,11 @@ Kept up to date as milestones land.
 - [x] M2 graph: nodes, edges, kinds, publication, revisions, aliases, review links, membrane projection
 - [x] M3 media: materials, renditions, links, gated bytes
 - [x] M4 features (backend): photographic, articles, exhibitions, artifacts, applications, House, About and site, feeds, Last.fm, backups and export
-  - Not carried over yet:
-    - bulk editing;
-    - the contact-sheet workstation (moving to the browser, per the design record);
-    - static-site export and restore rehearsal;
-    - restoring an uploaded site archive from the dashboard (`restore-backup` covers it offline).
+  - Not carried over: bulk editing and collections.
   - Snapshots hard-link the immutable originals, so they protect against deletion and replacement but not against the disk itself. Keep an off-host copy with `ops/backup.sh`.
 - [x] M5 frontend rewired: public views read Witness views through
   `frontend/src/lib/flowerpress.js`; one `NodeEditor` edits every kind; the
-  owner pages use the new endpoints. Retired with the backend features above:
-  collections, bulk editing, the contact-sheet workstation, archive import at
-  registration, restore rehearsal, repair and database-maintenance buttons.
+  owner pages use the new endpoints. Collections and bulk editing are retired.
 - [x] M6 packaging: slimmer runtime image (fonts, Poppler and the contact-sheet
   settings gone; ImageMagick and ffmpeg stay, both optional), env examples, docs. End-to-end run against
   the built binary: setup, upload, publish, membrane checks (drafts 404,
@@ -163,3 +157,46 @@ Kept up to date as milestones land.
   verify and offline restore. The v81 design notes are kept in `docs/v81/`.
   - Not run here: the Docker build itself (base images could not be pulled in
     the build environment). The first Dendrophylax build is its first real run.
+- [x] M7 operations brought back from v81, rebuilt:
+  - **Operations runner.** Repair, database maintenance and rehearsals run in
+    the background, one at a time; archive health polls `GET /api/operations`
+    and shows the last result of each kind (kept in settings).
+  - **Database maintenance.** check (full integrity and foreign keys),
+    checkpoint, analyze, optimize, vacuum. Nothing runs on its own.
+  - **Repair.** Missing originals come back from any snapshot that holds a
+    good copy; with *verify*, every original is hashed and damaged ones move
+    to `damaged/` before the same search. Lost, failed or stalled renditions
+    are requeued, `references` edges are re-derived from text, and stale
+    upload leftovers removed. What can't be put back is listed by title.
+    Hard-linked snapshots share the library's files, so a file damaged in
+    place is damaged in them too; only a copied snapshot or the export helps.
+  - **Exports carry a manifest** (format, schema, database checksum, the
+    originals). Older exports without one still import, with a note.
+  - **Import at registration.** Instead of creating an account, the first
+    page takes the setup token and an export ZIP (`POST /api/setup/import`,
+    token in `X-Setup-Token`). It unpacks on the data volume, checks every
+    checksum, that this version opens the database, its integrity, an owner
+    and an original for every material, then moves the originals in by hard
+    link and copies the database in one transaction. The owner and their
+    password come from the export. Refused once an owner exists, and for
+    damaged, incomplete or foreign archives (v81 site archives included),
+    leaving nothing behind. `neworigami import <zip>` does the same offline.
+  - **Restore rehearsal** of a snapshot or of an uploaded export: the same
+    checks in a scratch directory, nothing live touched.
+    `neworigami rehearse <snapshot|zip>` offline.
+  - **Static-site export.** `GET /api/export/static` (and `neworigami
+    static-export`) writes plain HTML built from the Witness views as an
+    anonymous visitor: published, open pages only; renditions only (never an
+    image original); files and audio where the Witness may have them; links
+    relative, so it works from a folder or `file://`; a manifest with
+    checksums. `internal/markdown` ports the editor's Markdown for it.
+  - **Contact sheet workstation**, in the browser as the design record
+    planned (`lib/contactsheet.js`): select, order and proof photographs,
+    v81's presets (sequence, darkroom, archive, review, study), Letter, A4
+    or A3 at 200 dpi, several pages when needed, labels including file name
+    and dimensions, annotation rules. Exports PDF (one JPEG per page),
+    JPEG pages or a PNG (transparent paper), or saves the sheet to media.
+    Presets are kept at `/api/settings/contact-sheet`. No server image tools.
+  - Checked in a real browser against two servers: workstation preview and
+    PDF, repair, check, both rehearsals, import into a fresh server and
+    sign-in with the imported account, and the static site from disk.

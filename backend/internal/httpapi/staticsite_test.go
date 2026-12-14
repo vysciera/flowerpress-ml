@@ -23,7 +23,7 @@ func TestStaticSiteExport(t *testing.T) {
 	h.owner.json("PUT", "/api/nodes/"+privateID, map[string]any{"visibility": "private"}, 200)
 	h.owner.json("POST", "/api/nodes", map[string]any{"kind": "article", "form": "paged", "title": "Draft Only", "body": "unpublished"}, 201)
 	art := h.owner.json("POST", "/api/nodes", map[string]any{"kind": "article", "form": "paged", "title": "Notes",
-		"body": "# Notes\n\nSee [[project:open-field]], [[article:draft-only]] and [[project:locked-room]].\n\n::: image " + keys[0] + "\n",
+		"body":         "# Notes\n\nSee [[project:open-field]], [[article:draft-only]] and [[project:locked-room]].\n\n::: image " + keys[0] + "\n",
 		"set_contents": true, "contents": []map[string]any{{"target": id(h.owner.json("GET", "/api/nodes/"+keys[0], nil, 200), "node", "id")}}}, 201)
 	h.owner.json("POST", "/api/nodes/"+id(art, "node", "id")+"/publish", nil, 200)
 
@@ -132,4 +132,27 @@ func hasPrefix(m map[string][]byte, prefix string) bool {
 		}
 	}
 	return false
+}
+
+func TestStaticNavFollowsContent(t *testing.T) {
+	h := newHarness(t)
+	h.photographicProject("Only Projects", 1)
+	resp, data := h.owner.do("GET", "/api/export/static", nil, "")
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.StatusCode)
+	}
+	zr, _ := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	for _, f := range zr.File {
+		if f.Name != "index.html" {
+			continue
+		}
+		rc, _ := f.Open()
+		body, _ := io.ReadAll(rc)
+		rc.Close()
+		if !strings.Contains(string(body), `#projects">projects`) || strings.Contains(string(body), `#exhibitions">`) || strings.Contains(string(body), `#articles">`) {
+			t.Fatalf("nav: %s", body)
+		}
+		return
+	}
+	t.Fatal("no index")
 }

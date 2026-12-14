@@ -413,3 +413,57 @@ func (s *Server) favicon(w http.ResponseWriter, r *http.Request) {
 	}
 	s.serveStatic(w, r, "favicon.ico")
 }
+
+// Contact sheet presets: the workstation's saved settings, owner only.
+
+type contactSheetPreset struct {
+	Name    string          `json:"name"`
+	SavedAt time.Time       `json:"saved_at"`
+	Options json.RawMessage `json:"options"`
+}
+
+func (s *Server) getContactSheetPresets(w http.ResponseWriter, r *http.Request) (any, error) {
+	presets := []contactSheetPreset{}
+	_ = s.store.GetSetting("contact_sheet_presets", &presets)
+	return map[string]any{"presets": presets}, nil
+}
+
+func (s *Server) putContactSheetPresets(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Presets []contactSheetPreset `json:"presets"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	if len(in.Presets) > 12 {
+		return nil, fail(http.StatusUnprocessableEntity, "keep at most 12 presets")
+	}
+	seen := map[string]bool{}
+	for i := range in.Presets {
+		p := &in.Presets[i]
+		p.Name = strings.TrimSpace(p.Name)
+		if p.Name == "" || len(p.Name) > 60 {
+			return nil, fail(http.StatusUnprocessableEntity, "a preset name is 1-60 characters")
+		}
+		if seen[strings.ToLower(p.Name)] {
+			return nil, fail(http.StatusUnprocessableEntity, "preset names must differ")
+		}
+		seen[strings.ToLower(p.Name)] = true
+		if len(p.Options) > 16<<10 || (len(p.Options) > 0 && !json.Valid(p.Options)) {
+			return nil, fail(http.StatusUnprocessableEntity, "a preset's options are invalid")
+		}
+		if len(p.Options) == 0 {
+			p.Options = json.RawMessage(`{}`)
+		}
+		if p.SavedAt.IsZero() {
+			p.SavedAt = s.store.Now()
+		}
+	}
+	if in.Presets == nil {
+		in.Presets = []contactSheetPreset{}
+	}
+	if err := s.store.PutSetting("contact_sheet_presets", in.Presets); err != nil {
+		return nil, err
+	}
+	return map[string]any{"presets": in.Presets}, nil
+}

@@ -2,6 +2,7 @@
 // Archive health and operations: integrity, media garbage, snapshots,
 // export, discovery settings and the audit log.
 import { computed, onMounted, reactive, ref } from 'vue'
+import ArchiveOperations from '../components/ArchiveOperations.vue'
 import FlashMessage from '../components/FlashMessage.vue'
 import { api, apiUpload } from '../lib/api.js'
 import { owner, uploadMaterial } from '../lib/flowerpress.js'
@@ -110,13 +111,16 @@ onMounted(load)
 
       <section class="editor-panel">
         <header><span>02</span><div><h2>snapshots and export</h2><p>Snapshots copy the database and hard-link the originals on this disk; keep an off-host copy too. The export is everything needed to rebuild the archive.</p></div></header>
-        <div class="editor-actions"><button type="button" :disabled="working === 'backup'" @click="backup">make a snapshot now</button><a href="/api/export" download>download export (ZIP)</a></div>
+        <div class="editor-actions"><button type="button" :disabled="working === 'backup'" @click="backup">make a snapshot now</button><a href="/api/export" download>download export (ZIP)</a><a href="/api/export/static" download>download static site (ZIP)</a></div>
+        <small>The static site is plain HTML of what a visitor sees now: published pages and renditions, nothing private, locked or unpublished. It opens from a folder or any web server.</small>
         <ol class="health-backups"><li v-for="b in backups" :key="b.name"><code>{{ b.name }}</code> · {{ new Date(b.created_at).toLocaleString() }} · {{ b.objects }} originals</li><li v-if="!backups.length">no snapshots yet</li></ol>
         <small>To restore, stop the server and run <code>neworigami restore-backup &lt;path&gt;</code>.</small>
       </section>
 
+      <ArchiveOperations :backups="backups" @finished="load" />
+
       <section class="editor-panel">
-        <header><span>03</span><div><h2>discovery</h2><p>Search engines, the feed, image information and the favicon.</p></div></header>
+        <header><span>06</span><div><h2>discovery</h2><p>Search engines, the feed, image information and the favicon.</p></div></header>
         <form @submit.prevent="saveDiscovery">
           <label>search engines<select v-model="discovery.search_visibility"><option value="index">may index the site</option><option value="noindex">asked not to index</option></select></label>
           <label>extra robots.txt lines<textarea v-model="discovery.robots_extra" rows="3"></textarea></label>
@@ -130,7 +134,7 @@ onMounted(load)
       </section>
 
       <section class="editor-panel editor-panel--wide">
-        <header><span>04</span><div><h2>audit log</h2><p>The latest owner actions.</p></div></header>
+        <header><span>07</span><div><h2>audit log</h2><p>The latest owner actions.</p></div></header>
         <ol class="health-audit"><li v-for="e in audit" :key="e.id"><time>{{ new Date(e.at).toLocaleString() }}</time> {{ e.action }} <small v-if="e.detail">{{ e.detail }}</small> <small v-if="e.ip">· {{ e.ip }}</small></li></ol>
       </section>
     </template>

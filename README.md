@@ -86,6 +86,9 @@ neworigami serve                     the default
 neworigami backup [dir]              a snapshot (default DATA_DIR/backups)
 neworigami verify-backup <path>      checks the manifest against the files
 neworigami restore-backup <path>     offline; snapshots the current state first
+neworigami rehearse <snapshot|zip>   checks that it would restore; changes nothing
+neworigami import <export.zip>       fills a new archive (no owner yet) from an export
+neworigami static-export <out.zip>   the site as plain HTML, as a visitor sees it
 neworigami version
 ```
 

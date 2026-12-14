@@ -139,3 +139,21 @@ func contains(list []any, v string) bool {
 	}
 	return false
 }
+
+func TestContactSheetPresets(t *testing.T) {
+	h := newHarness(t)
+	if v := h.owner.json("GET", "/api/settings/contact-sheet", nil, 200); len(v["presets"].([]any)) != 0 {
+		t.Fatalf("presets %v", v)
+	}
+	h.owner.json("PUT", "/api/settings/contact-sheet", map[string]any{"presets": []map[string]any{
+		{"name": "darkroom 6", "options": map[string]any{"preset": "darkroom", "columns": 6}}}}, 200)
+	v := h.owner.json("GET", "/api/settings/contact-sheet", nil, 200)
+	p := v["presets"].([]any)[0].(map[string]any)
+	if p["name"] != "darkroom 6" || p["options"].(map[string]any)["columns"].(float64) != 6 || p["saved_at"] == "" {
+		t.Fatalf("preset %v", p)
+	}
+	h.owner.json("PUT", "/api/settings/contact-sheet", map[string]any{"presets": []map[string]any{{"name": "a"}, {"name": "A"}}}, 422)
+	if h.public.status("GET", "/api/settings/contact-sheet") != 401 {
+		t.Fatal("presets open to the public")
+	}
+}

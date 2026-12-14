@@ -81,20 +81,44 @@ async function refreshEnvironment() {
   } catch (caught) { error.value = caught.message }
 }
 
+// importArchive restores a site from a Flowerpress export instead of
+// creating an account: the owner, with their password, comes from the
+// export. Large exports upload with progress, then unpack and check on the
+// server while this page polls.
+const importStatus = ref(null)
 async function importArchive(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
   if (!file) return
+  error.value = ''
+  if (!form.setup_token.trim()) { error.value = 'enter the setup token first'; return }
   const confirmed = await askConfirm({
-    title: 'Import site archive?',
-    message: 'Current projects, About content, revisions, and media records will be replaced by the selected ZIP archive. The owner account is retained.',
-    confirmLabel: 'import archive',
-    danger: true,
+    title: 'Restore from this export?',
+    message: `${file.name} (${humanBytes(file.size)}) becomes this site: its pages, media and owner account. You'll sign in with the export's username and password.`,
+    confirmLabel: 'restore',
   })
   if (!confirmed) return
-  // Archives are restored offline with `neworigami restore-backup`.
-  error.value = 'importing an archive here is not available in this version; restore a backup with neworigami restore-backup while the server is stopped'
-  void file
+  const headers = { 'X-Setup-Token': form.setup_token.trim() }
+  const body = new FormData()
+  body.append('archive', file)
+  restoring.value = true
+  restoreProgress.value = 0
+  importStatus.value = null
+  try {
+    await apiUpload('/api/setup/import', { body, headers, busyMessage: 'uploading the export...', onProgress: (value) => { restoreProgress.value = value } })
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      const data = await api('/api/setup/import', { headers, busy: false })
+      importStatus.value = data.operation
+      if (data.operation && data.operation.status !== 'running') break
+    }
+    if (importStatus.value.status === 'ok') stage.value = 'imported'
+    else error.value = importStatus.value.error || 'the import failed'
+  } catch (caught) {
+    error.value = caught.message
+  } finally {
+    restoring.value = false
+  }
 }
 
 onBeforeUnmount(() => {
@@ -111,9 +135,26 @@ onBeforeUnmount(() => {
         <section><h2>1. setup token</h2><label>setup token *<input v-model="form.setup_token" autocomplete="off" required></label></section>
         <section><h2>2. account details</h2><label>username *<input v-model="form.username" autocomplete="username" required></label><label>password *<input v-model="form.password" type="password" autocomplete="new-password" minlength="12" required></label><label>confirm password *<input v-model="form.password_confirmation" type="password" autocomplete="new-password" minlength="12" required></label><p class="form-hint">At least 12 characters with letters and numbers.</p></section>
         <section><h2>3. review</h2><label class="checkbox"><input v-model="form.license_accepted" type="checkbox" required> I have read and agree to the <a href="https://git.sr.ht/~boringcactus/fafol" target="_blank" rel="noopener">Fuck Around and Find Out License v0.1</a>.</label></section>
-        <section><h2>4. create account</h2><button type="submit" :disabled="loading">{{ loading ? 'creating...' : 'create owner account' }}</button></section>
+        <section><h2>4. create account</h2><button type="submit" :disabled="loading || restoring">{{ loading ? 'creating...' : 'create owner account' }}</button></section>
       </form>
+      <section class="setup-import">
+        <h2>or restore a site from an export</h2>
+        <p>Moving an archive or rebuilding after a lost disk: choose an export ZIP made from archive health. It needs the setup token above; the owner and their password come from the export. v81 site archives can't be imported.</p>
+        <label class="html-button" :class="{ disabled: restoring }">{{ restoring ? 'restoring…' : 'choose export ZIP' }}<input class="visually-hidden" type="file" accept="application/zip,.zip" :disabled="restoring" @change="importArchive"></label>
+        <template v-if="restoring">
+          <progress max="100" :value="restoreProgress"></progress>
+          <p class="form-hint">{{ restoreProgress < 100 ? `uploading… ${restoreProgress}%` : (importStatus?.step || 'unpacking and checking…') }}</p>
+        </template>
+        <ul v-if="importStatus?.status === 'failed' && importStatus.result?.problems?.length" class="field-error"><li v-for="p in importStatus.result.problems" :key="p">{{ p }}</li></ul>
+      </section>
     </template>
+
+    <section v-else-if="stage === 'imported'" class="setup-stage">
+      <h1>restored</h1><div class="success-icon">❦</div>
+      <p>{{ importStatus?.label }} is now this site<template v-if="importStatus?.result?.summary">: {{ Object.values(importStatus.result.summary.nodes || {}).reduce((a, b) => a + b, 0) }} nodes, {{ importStatus.result.summary.published }} published, {{ importStatus.result.summary.materials }} media files</template>. Renditions are being rebuilt in the background.</p>
+      <p>Sign in as <strong>{{ importStatus?.result?.summary?.owner }}</strong> with that account's password, then remove <code>SETUP_TOKEN</code> from the environment.</p>
+      <button type="button" @click="navigate('/login', { bypassGuard: true })">sign in</button>
+    </section>
 
     <section v-else-if="stage === 'recovery'" class="recovery-screen setup-stage">
       <p class="setup-progress">account / <strong>recovery</strong> / profile / environment</p><h1>recovery key</h1><div class="success-icon">❦</div><p>Store this key outside the installation. It will not be shown again.</p><output>{{ recovery }}</output>
@@ -134,8 +175,7 @@ onBeforeUnmount(() => {
     <section v-else class="setup-stage setup-environment"><p class="setup-progress">account / recovery / profile / <strong>environment</strong></p><h1>installation readiness</h1><FlashMessage :message="error" kind="error" /><FlashMessage :message="restoreMessage" />
       <p v-if="readiness"><strong>{{ readiness.status }}</strong> · {{ readyCount }} of {{ readiness.checks.length }} checks ready.</p><div v-if="readiness" class="readiness-checks"><article v-for="check in readiness.checks" :key="check.name" :class="check.status"><span>{{ check.status === 'ready' ? '✓' : check.status === 'blocked' ? '×' : '!' }}</span><div><strong>{{ check.name }}</strong><small>{{ check.detail }}</small></div></article></div>
       <dl v-if="deployment" class="deployment-grid"><div><dt>database</dt><dd>{{ deployment.database_integrity }}</dd></div><div><dt>available disk</dt><dd>{{ humanBytes(deployment.available_disk_bytes) }}</dd></div><div><dt>ImageMagick</dt><dd>{{ deployment.image_processor ? 'available' : 'unavailable' }}</dd></div><div><dt>FFmpeg</dt><dd>{{ deployment.audio_processor ? 'available' : 'unavailable' }}</dd></div></dl>
-      <div class="editor-actions setup-environment-actions"><button type="button" @click="refreshEnvironment">run checks again</button><label class="html-button" :class="{ disabled: restoring }">import archive<input class="visually-hidden" type="file" accept="application/zip,.zip" :disabled="restoring" @change="importArchive"></label><button type="button" @click="navigate('/projects/new', { bypassGuard: true })">create first project</button><button type="button" @click="navigate('/account', { bypassGuard: true })">open account</button></div>
-      <progress v-if="restoring" max="100" :value="restoreProgress"></progress>
+      <div class="editor-actions setup-environment-actions"><button type="button" @click="refreshEnvironment">run checks again</button><button type="button" @click="navigate('/projects/new', { bypassGuard: true })">create first project</button><button type="button" @click="navigate('/account', { bypassGuard: true })">open account</button></div>
     </section>
   </section>
 </template>

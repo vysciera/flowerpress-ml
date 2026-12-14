@@ -26,6 +26,29 @@ The restore command creates a pre-restore snapshot when a current database exist
 
 After a suspected host or `.env` compromise, replace `SESSION_SECRET`, rotate any Restic/cloud credentials, revoke private review links, and redeploy. Changing `SESSION_SECRET` invalidates existing browser sessions.
 
+## Restore after host loss, from an export ZIP
+
+The export (archive health → download export) is a complete archive: the
+database, every original and a manifest. On a fresh installation, before
+anyone registers:
+
+1. Deploy with a `SETUP_TOKEN`, open `/register`, enter the token and choose
+   the export under "restore a site from an export"; or, with the server
+   stopped, run `neworigami import /path/to/export.zip`.
+2. Sign in with the exported owner's username and password.
+3. Renditions are rebuilt in the background. Remove `SETUP_TOKEN`.
+
+## Repair
+
+Archive health → repair puts back missing originals from snapshots,
+requeues renditions and re-derives references. "Verify originals and repair"
+also hashes every original; damaged files move to `/app/data/damaged/`. What
+it can't put back is listed: restore those from an off-host copy.
+
 ## Restore rehearsal
 
-At least quarterly, restore the newest off-site snapshot to a temporary volume or separate host and confirm that login, projects, media, and downloads work. A backup is not considered reliable until restoration has been tested.
+At least quarterly, rehearse: archive health → restore rehearsal, for the
+newest snapshot and for the latest off-host export ZIP. It restores into a
+scratch directory, checks everything a restore would, and changes nothing.
+Offline: `neworigami rehearse <snapshot directory | export.zip>`. A backup
+is not considered reliable until a rehearsal of it has passed.

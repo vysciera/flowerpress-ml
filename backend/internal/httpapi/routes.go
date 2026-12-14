@@ -81,6 +81,8 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/settings/house", s.owner(s.putHouseSettings))
 	m.HandleFunc("GET /api/settings/listening", s.owner(s.getListening))
 	m.HandleFunc("PUT /api/settings/listening", s.owner(s.putListening))
+	m.HandleFunc("GET /api/settings/contact-sheet", s.owner(s.getContactSheetPresets))
+	m.HandleFunc("PUT /api/settings/contact-sheet", s.owner(s.putContactSheetPresets))
 	m.HandleFunc("POST /api/listening/refresh", s.owner(s.refreshListening))
 	m.HandleFunc("POST /api/listening/publish", s.owner(s.publishListening))
 

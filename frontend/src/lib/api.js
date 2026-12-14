@@ -62,13 +62,14 @@ export async function api(path, options = {}) {
   }
 }
 
-export function apiUpload(path, { method = 'POST', body, onProgress, busyMessage = 'uploading and saving...', successMessage = '', flashErrors = true } = {}) {
+export function apiUpload(path, { method = 'POST', body, headers = {}, onProgress, busyMessage = 'uploading and saving...', successMessage = '', flashErrors = true } = {}) {
   const operationID = beginOperation(busyMessage)
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open(method, path)
     xhr.withCredentials = true
     xhr.setRequestHeader('X-CSRF-Token', cookie('flowerpress_csrf'))
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value)
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {
         const value = Math.round((event.loaded / event.total) * 100)
