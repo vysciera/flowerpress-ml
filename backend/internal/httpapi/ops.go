@@ -1,15 +1,14 @@
 package httpapi
 
 import (
-	"archive/zip"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"neworigami/internal/archive"
 	"neworigami/internal/backup"
 	"neworigami/internal/store"
 )
@@ -62,62 +61,26 @@ func (s *Server) listBackups(w http.ResponseWriter, r *http.Request) (any, error
 	return map[string]any{"backups": list}, nil
 }
 
-// export streams a ZIP of the database and every original: everything
-// needed to rebuild the archive (renditions are regenerated).
+// export streams a ZIP of the database, every original and a manifest:
+// everything needed to rebuild the archive (renditions are regenerated).
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	if !s.isOwner(r) {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	tmp, err := os.MkdirTemp(s.cfg.DataDir, ".export-*")
+	scratch, err := s.scratchDir()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not prepare the export")
-		return
-	}
-	defer os.RemoveAll(tmp)
-	db := filepath.Join(tmp, "flowerpress.db")
-	if err := s.store.DB().Backup(db); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not copy the database")
 		return
 	}
 	name := fmt.Sprintf("flowerpress-%s.zip", s.store.Now().Format("20060102-150405"))
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
-	zw := zip.NewWriter(w)
-	add := func(name, path string, method uint16) error {
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		info, _ := f.Stat()
-		hdr := &zip.FileHeader{Name: name, Method: method, Modified: info.ModTime()}
-		out, err := zw.CreateHeader(hdr)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(out, f)
-		return err
-	}
-	if err := add("flowerpress.db", db, zip.Deflate); err != nil {
+	if err := archive.WriteExport(w, s.store, s.lib, scratch); err != nil {
 		s.log.Error("export", "error", err)
 		return
 	}
-	objects, _ := s.lib.Objects()
-	for _, sha := range objects {
-		f, err := s.lib.Open(sha)
-		if err != nil {
-			continue
-		}
-		path := f.Name()
-		f.Close()
-		if err := add("objects/"+sha[:2]+"/"+sha[2:], path, zip.Store); err != nil {
-			s.log.Error("export", "error", err)
-			return
-		}
-	}
-	_ = zw.Close()
 	s.store.Audit("archive.export", name, "", s.clientIP(r))
 }
 

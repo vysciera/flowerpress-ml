@@ -22,6 +22,8 @@ func (s *Server) routes() {
 	// Session.
 	m.HandleFunc("GET /api/session", s.public(s.session))
 	m.HandleFunc("POST /api/setup", s.public(s.setup))
+	m.HandleFunc("POST /api/setup/import", s.public(s.startImport))
+	m.HandleFunc("GET /api/setup/import", s.public(s.importStatus))
 	m.HandleFunc("POST /api/login", s.public(s.login))
 	m.HandleFunc("POST /api/logout", s.public(s.logout))
 	m.HandleFunc("POST /api/recover", s.public(s.recoverAccount))
@@ -86,9 +88,15 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/backups", s.owner(s.listBackups))
 	m.HandleFunc("POST /api/backups", s.owner(s.createBackup))
 	m.HandleFunc("GET /api/export", s.export)
+	m.HandleFunc("GET /api/export/static", s.staticExport)
 	m.HandleFunc("GET /api/health/archive", s.owner(s.archiveHealth))
 	m.HandleFunc("POST /api/health/gc", s.owner(s.collectGarbage))
 	m.HandleFunc("GET /api/audit", s.owner(s.auditLog))
+	m.HandleFunc("GET /api/operations", s.owner(s.listOperations))
+	m.HandleFunc("POST /api/operations/maintenance", s.owner(s.startMaintenance))
+	m.HandleFunc("POST /api/operations/repair", s.owner(s.startRepair))
+	m.HandleFunc("POST /api/operations/rehearsal", s.owner(s.startRehearsal))
+	m.HandleFunc("POST /api/operations/rehearsal/export", s.owner(s.startExportRehearsal))
 
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "API route not found")

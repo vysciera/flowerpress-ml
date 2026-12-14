@@ -4,9 +4,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -18,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"neworigami/internal/archive"
 	"neworigami/internal/auth"
 	"neworigami/internal/backup"
 	"neworigami/internal/httpapi"
@@ -58,8 +63,14 @@ func main() {
 		err = runVerify(args[1:])
 	case "restore-backup":
 		err = runRestore(args[1:])
+	case "rehearse":
+		err = runRehearse(args[1:])
+	case "import":
+		err = runImport(args[1:])
+	case "static-export":
+		err = runStaticExport(args[1:])
 	default:
-		err = fmt.Errorf("unknown command %q (serve, backup [dir], verify-backup <path>, restore-backup <path>, version)", cmd)
+		err = fmt.Errorf("unknown command %q (serve, backup [dir], verify-backup <path>, restore-backup <path>, rehearse <snapshot|export.zip>, import <export.zip>, static-export <out.zip>, version)", cmd)
 	}
 	if err != nil {
 		log.Error("stopped", "error", err)
@@ -264,5 +275,105 @@ func runRestore(args []string) error {
 		return err
 	}
 	fmt.Println("restored; renditions are regenerated when the server starts")
+	return nil
+}
+
+func printReport(rep archive.Report) {
+	raw, _ := json.MarshalIndent(rep, "", "  ")
+	fmt.Println(string(raw))
+}
+
+// runRehearse checks that a snapshot directory or an export ZIP would
+// restore, without touching the archive.
+func runRehearse(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: neworigami rehearse <snapshot directory | export.zip>")
+	}
+	scratch, err := os.MkdirTemp("", "neworigami-rehearse-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	step := func(s string) { fmt.Fprintln(os.Stderr, "…", s) }
+	var rep archive.Report
+	if info, err := os.Stat(args[0]); err == nil && info.IsDir() {
+		rep, _ = archive.RehearseSnapshot(args[0], scratch, step)
+	} else {
+		rep, _ = archive.RehearseExport(args[0], filepath.Base(args[0]), scratch, step)
+	}
+	printReport(rep)
+	if !rep.Restorable {
+		return errors.New("not restorable")
+	}
+	return nil
+}
+
+// runImport fills a new archive (no owner yet) from an export ZIP. Run it
+// before the first start, or with the server stopped.
+func runImport(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: neworigami import <export.zip> (into an archive with no owner, server stopped)")
+	}
+	data := dataDir()
+	for _, dir := range []string{data, filepath.Join(data, "objects"), filepath.Join(data, "tmp")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	st, err := store.Open(filepath.Join(data, "flowerpress.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	rep, err := archive.Import(st, &media.Library{Root: data}, args[0], filepath.Base(args[0]), filepath.Join(data, "tmp"),
+		func(s string) { fmt.Fprintln(os.Stderr, "…", s) })
+	printReport(rep)
+	if err != nil {
+		return err
+	}
+	st.Audit("archive.import", filepath.Base(args[0]), rep.Summary.Owner, "")
+	fmt.Println("imported; renditions are made when the server starts. Sign in as", rep.Summary.Owner)
+	return nil
+}
+
+// runStaticExport writes the static site (what an anonymous visitor sees)
+// to a ZIP file. It reads the archive; the server may keep running.
+func runStaticExport(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: neworigami static-export <out.zip>")
+	}
+	data := dataDir()
+	st, err := store.Open(filepath.Join(data, "flowerpress.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return err
+	}
+	cookies, err := auth.NewCookies(hex.EncodeToString(secret), true, time.Hour)
+	if err != nil {
+		return err
+	}
+	srv := httpapi.New(httpapi.Config{DataDir: data, BaseURL: env("BASE_URL", "")}, st, &media.Library{Root: data},
+		media.Tools{}, cookies, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	out, err := os.OpenFile(args[0], os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	rep, err := srv.WriteStaticSite(out)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(args[0])
+		return err
+	}
+	fmt.Printf("wrote %s: %d pages, %d files", args[0], len(rep.Pages), len(rep.Files))
+	if rep.Pending > 0 {
+		fmt.Printf(", %d image(s) left out because their renditions aren't ready", rep.Pending)
+	}
+	fmt.Println()
 	return nil
 }

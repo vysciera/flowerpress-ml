@@ -42,6 +42,14 @@ type client struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	h := newEmptyHarness(t)
+	h.owner.json("POST", "/api/setup", map[string]any{"username": "dirac", "password": "correct horse 42", "password_confirmation": "correct horse 42", "setup_token": strings.Repeat("t", 24)}, 201)
+	return h
+}
+
+// newEmptyHarness is a server whose archive has no owner yet.
+func newEmptyHarness(t *testing.T) *harness {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "flowerpress.db"))
 	if err != nil {
@@ -55,7 +63,6 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(ts.Close)
 	h := &harness{t: t, srv: srv, http: ts}
 	h.owner, h.public = h.client(), h.client()
-	h.owner.json("POST", "/api/setup", map[string]any{"username": "dirac", "password": "correct horse 42", "password_confirmation": "correct horse 42", "setup_token": strings.Repeat("t", 24)}, 201)
 	return h
 }
 
@@ -81,7 +88,15 @@ func (c *client) csrf() string {
 
 func (c *client) do(method, path string, body io.Reader, contentType string) (*http.Response, []byte) {
 	c.t.Helper()
+	return c.doWith(method, path, body, contentType, nil)
+}
+
+func (c *client) doWith(method, path string, body io.Reader, contentType string, headers map[string]string) (*http.Response, []byte) {
+	c.t.Helper()
 	req, _ := http.NewRequest(method, c.h.http.URL+path, body)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -171,7 +186,7 @@ func id(m map[string]any, path ...string) string {
 func (h *harness) photographicProject(title string, n int) (projectID string, shas []string, photoKeys []string) {
 	var files [][]byte
 	for i := 0; i < n; i++ {
-		files = append(files, testJPEG(h.t, 120, 80, uint8(40+i*30)))
+		files = append(files, testJPEG(h.t, 120, 80, uint8(40+i*30+len(title)*7))) // distinct per project
 	}
 	ups := h.owner.upload(h.t, true, files...)
 	var items []map[string]any

@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -51,6 +52,10 @@ type Server struct {
 	draining atomic.Bool
 	restore  atomic.Bool
 	wake     chan struct{} // nudges the media worker
+
+	ops      operations
+	opCtx    context.Context // ends when the server drains
+	opCancel context.CancelFunc
 }
 
 // New wires the routes.
@@ -61,6 +66,7 @@ func New(cfg Config, st *store.Store, lib *media.Library, tools media.Tools, coo
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	s := &Server{cfg: cfg, store: st, lib: lib, tools: tools, cookies: cookies, log: log, web: web,
 		mux: http.NewServeMux(), wake: make(chan struct{}, 1)}
+	s.opCtx, s.opCancel = context.WithCancel(context.Background())
 	s.routes()
 	return s
 }
@@ -71,7 +77,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 // Drain makes /readyz fail so the proxy stops sending work.
-func (s *Server) Drain() { s.draining.Store(true) }
+func (s *Server) Drain() {
+	s.draining.Store(true)
+	s.opCancel()
+}
 
 // --- middleware ---------------------------------------------------------------
 
@@ -183,6 +192,10 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, h handler) {
 	}
 	if c, ok := v.(created); ok {
 		writeJSON(w, http.StatusCreated, c.v)
+		return
+	}
+	if a, ok := v.(acceptedOp); ok {
+		writeJSON(w, http.StatusAccepted, a.Operation)
 		return
 	}
 	writeJSON(w, http.StatusOK, v)

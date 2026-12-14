@@ -36,8 +36,9 @@ func IsValidation(err error) bool {
 
 // Store wraps the database connection.
 type Store struct {
-	db  *sqlite.Conn
-	Now func() time.Time
+	db   *sqlite.Conn
+	path string
+	Now  func() time.Time
 }
 
 // Open opens the database at path and brings its schema up to date.
@@ -46,7 +47,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, Now: func() time.Time { return time.Now().UTC() }}
+	s := &Store{db: db, path: path, Now: func() time.Time { return time.Now().UTC() }}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
